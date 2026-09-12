@@ -58,10 +58,10 @@ bool pathIsReadable(const char* path) {
   return file.good();
 }
 
-void logError(const std::string& message) {
+void logError(const char* message) noexcept {
   if (log_callback == nullptr) return;
   try {
-    log_callback(RETRO_LOG_ERROR, "%s\n", message.c_str());
+    log_callback(RETRO_LOG_ERROR, "%s\n", message != nullptr ? message : "unknown DSperate error");
   } catch (...) {
   }
 }
@@ -73,7 +73,7 @@ bool serializeState(std::vector<std::uint8_t>& bytes) {
   ds::state::Writer writer;
   std::string error;
   if (!session->nds->save_state(writer, error)) {
-    logError(error);
+    logError(error.c_str());
     return false;
   }
   bytes = std::move(writer.data());
@@ -129,32 +129,76 @@ void clearCallbacks() {
 extern "C" {
 
 unsigned retro_api_version() {
-  return 1;
+  try {
+    return 1;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+    return 1;
+  } catch (...) {
+    logError("unknown failure while querying DSperate API version");
+    return 1;
+  }
 }
 
 void retro_set_environment(retro_environment_t callback) {
-  environment_callback = callback;
-  log_callback = nullptr;
+  try {
+    environment_callback = callback;
+    log_callback = nullptr;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while setting DSperate environment callback");
+  }
 }
 
 void retro_set_video_refresh(retro_video_refresh_t callback) {
-  video_callback = callback;
+  try {
+    video_callback = callback;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while setting DSperate video callback");
+  }
 }
 
 void retro_set_audio_sample(retro_audio_sample_t callback) {
-  audio_sample_callback = callback;
+  try {
+    audio_sample_callback = callback;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while setting DSperate audio callback");
+  }
 }
 
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t callback) {
-  audio_batch_callback = callback;
+  try {
+    audio_batch_callback = callback;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while setting DSperate audio batch callback");
+  }
 }
 
 void retro_set_input_poll(retro_input_poll_t callback) {
-  input_poll_callback = callback;
+  try {
+    input_poll_callback = callback;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while setting DSperate input poll callback");
+  }
 }
 
 void retro_set_input_state(retro_input_state_t callback) {
-  input_state_callback = callback;
+  try {
+    input_state_callback = callback;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while setting DSperate input state callback");
+  }
 }
 
 void retro_init() {
@@ -185,21 +229,33 @@ void retro_deinit() {
 }
 
 void retro_get_system_info(struct retro_system_info* info) {
-  info->library_name = kName;
-  info->library_version = kVersion;
-  info->valid_extensions = kExtensions;
-  info->need_fullpath = true;
-  info->block_extract = false;
+  try {
+    info->library_name = kName;
+    info->library_version = kVersion;
+    info->valid_extensions = kExtensions;
+    info->need_fullpath = true;
+    info->block_extract = false;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while querying DSperate system info");
+  }
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
-  info->geometry.base_width = 512;
-  info->geometry.base_height = 384;
-  info->geometry.max_width = 512;
-  info->geometry.max_height = 384;
-  info->geometry.aspect_ratio = 4.0f / 3.0f;
-  info->timing.fps = static_cast<double>(ds::ARM9_CLOCK_HZ) / ds::CYCLES_PER_FRAME;
-  info->timing.sample_rate = ds::spu::Spu::SAMPLE_RATE;
+  try {
+    info->geometry.base_width = 512;
+    info->geometry.base_height = 384;
+    info->geometry.max_width = 512;
+    info->geometry.max_height = 384;
+    info->geometry.aspect_ratio = 4.0f / 3.0f;
+    info->timing.fps = static_cast<double>(ds::ARM9_CLOCK_HZ) / ds::CYCLES_PER_FRAME;
+    info->timing.sample_rate = ds::spu::Spu::SAMPLE_RATE;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while querying DSperate AV info");
+  }
 }
 
 bool retro_load_game(const struct retro_game_info* game_info) {
@@ -299,7 +355,15 @@ void retro_run() {
   }
 }
 
-void retro_set_controller_port_device(unsigned, unsigned) {}
+void retro_set_controller_port_device(unsigned, unsigned) {
+  try {
+    return;
+  } catch (const std::exception& exception) {
+    logError(exception.what());
+  } catch (...) {
+    logError("unknown failure while setting DSperate controller device");
+  }
+}
 
 std::size_t retro_serialize_size() {
   try {
@@ -352,9 +416,9 @@ bool retro_unserialize(const void* data, std::size_t size) {
 
     std::string recovery_error;
     if (!rebuildSession(saved_sram, recovery_error) && !recovery_error.empty()) {
-      logError(recovery_error);
+      logError(recovery_error.c_str());
     }
-    logError(state_error);
+    logError(state_error.c_str());
     return false;
   } catch (const std::exception& exception) {
     logError(exception.what());

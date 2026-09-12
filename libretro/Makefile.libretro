@@ -90,7 +90,7 @@ build/host/dsperate_adapter_test: $(HOST_TEST_OBJECTS)
 
 dsperate_libretro.so: build/libdsperate_core.a $(ADAPTER_OBJECTS)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -shared -o $@ $(ADAPTER_OBJECTS) build/libdsperate_core.a $(LDFLAGS)
+	$(CXX) -shared -o dsperate_libretro.so $(ADAPTER_OBJECTS) build/libdsperate_core.a $(LDFLAGS)
 
 shared: $(if $(ADAPTER_OBJECTS),dsperate_libretro.so,)
 

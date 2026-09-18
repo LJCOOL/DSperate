@@ -59,6 +59,18 @@ JitEntryCounts jitEntryCounts() noexcept {
 #endif
 }
 
+BenchmarkWindowEvent JitBenchmarkWindow::recordFrame() noexcept {
+  if (frame_count_ >= warmup_frames + measured_frames) return BenchmarkWindowEvent::none;
+  ++frame_count_;
+  if (frame_count_ == warmup_frames) return BenchmarkWindowEvent::warmup_complete;
+  if (frame_count_ == warmup_frames + measured_frames) return BenchmarkWindowEvent::complete;
+  return BenchmarkWindowEvent::none;
+}
+
+std::uint64_t JitBenchmarkWindow::frameCount() const noexcept {
+  return frame_count_;
+}
+
 JitHooks productionJitHooks() {
 #if DSPERATE_JIT
   return {true, attachProductionJit, detachProductionJit};

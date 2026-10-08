@@ -12,6 +12,7 @@ HOST_CXX ?= zig c++
 CPPFLAGS += -I$(DS_ROOT)/src -I$(ARGON_ROOT)/vendor/libretro-common/include
 CPPFLAGS += -DDSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)
 CPPFLAGS += -DDSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)
+CPPFLAGS += -DDSPERATE_DSI_FONT_DIR=\"$(abspath $(DS_ROOT)/src/core/io/dsi_font)\"
 CXXFLAGS += -std=c++17 -fPIC
 CFLAGS += -fPIC
 CXXFLAGS += $(CFLAGS)
@@ -31,23 +32,29 @@ ifeq ($(DSPERATE_A32_SUBSET),1)
 endif
 
 CORE_CPP_SOURCES := \
-  nds.cpp bios/freebios_data.cpp bios/firmware_gen.cpp profile.cpp \
-  mem/page_table.cpp mem/bus.cpp mem/timing.cpp dma/dma.cpp \
+  nds.cpp nds_dsi.cpp crypto/sha1.cpp bios/freebios_data.cpp \
+  bios/firmware_gen.cpp profile.cpp handoff_stats.cpp host_cores.cpp \
+  pc_sampler.cpp mem/page_table.cpp mem/fastmem_census.cpp mem/fastmem.cpp \
+  mem/bus.cpp mem/timing.cpp dma/dma.cpp dma/ndma.cpp \
   cart/cart.cpp cart/rom_source.cpp cart/zip.cpp cart/zip_cache.cpp \
-  cheat/ar_engine.cpp cheat/database.cpp sched/scheduler.cpp \
-  cpu/cpu.cpp cpu/cp15.cpp cpu/idle_loop.cpp \
-  cpu/interp/interp.cpp cpu/interp/interp_arm.cpp cpu/interp/interp_thumb.cpp \
-  gpu/gpu.cpp gpu/engine2d.cpp gpu/vram_map.cpp gpu/gpu3d.cpp \
-  gpu/worker_config.cpp gpu/render3d.cpp gpu/texcache.cpp gpu/kernels_ref.cpp \
-  spu/spu.cpp input/input_log.cpp io/io.cpp
+  cheat/ar_engine.cpp cheat/database.cpp sched/scheduler.cpp cpu/cpu.cpp \
+  cpu/cp15.cpp cpu/idle_loop.cpp cpu/wait_loop.cpp cpu/interp/interp.cpp \
+  cpu/interp/interp_arm.cpp cpu/interp/interp_thumb.cpp gpu/worker_config.cpp gpu/gpu.cpp \
+  gpu/engine2d.cpp gpu/engine2d_regs.cpp gpu/vram_map.cpp gpu/gpu3d.cpp \
+  gpu/render3d.cpp gpu/texcache.cpp gpu/kernels_ref.cpp spu/spu.cpp \
+  input/input_log.cpp io/io.cpp io/wifi.cpp io/dsi_aes.cpp \
+  io/dsi_dsp.cpp io/dsi_camera.cpp io/dsi_sd.cpp io/dsi_nand_fs.cpp \
+  io/dsi_nand_persist.cpp io/dsi_title_install.cpp io/dsi_nand_launch.cpp io/dsi_nand_synth.cpp \
+  io/dsi_sd_card.cpp io/dsi_font.cpp io/dsi_nwifi.cpp gpu/vk/vk_device.cpp \
+  gpu/vk/vk_lean.cpp
 
 HOST_CPP_SOURCES := $(CORE_CPP_SOURCES)
 
 CORE_C_SOURCES := \
-  cart/miniz/miniz_tinfl.c cart/miniz/miniz_tdef.c cart/miniz/miniz.c
+  crypto/aes.c cart/miniz/miniz_tinfl.c cart/miniz/miniz_tdef.c cart/miniz/miniz.c gpu/pow_compat.c
 
 ifeq ($(DSPERATE_JIT),1)
-  CORE_CPP_SOURCES += cpu/jit/runtime.cpp cpu/jit/a32/stubs.cpp cpu/jit/a32/translate.cpp
+  CORE_CPP_SOURCES += cpu/jit/runtime.cpp cpu/jit/bios_sha1.cpp cpu/jit/a32/stubs.cpp cpu/jit/a32/translate.cpp
 endif
 ifeq ($(DSPERATE_NEON),1)
   CORE_CPP_SOURCES += gpu/kernels_neon.cpp
@@ -105,7 +112,7 @@ build/host/dsperate_jit_lifecycle_test: $(HOST_JIT_LIFECYCLE_OBJECTS)
 
 dsperate_libretro.so: build/libdsperate_core.a $(ADAPTER_OBJECTS)
 	@mkdir -p $(dir $@)
-	$(CXX) -shared -o dsperate_libretro.so $(ADAPTER_OBJECTS) build/libdsperate_core.a $(LDFLAGS)
+	$(CXX) -shared -Wl,--no-undefined -o dsperate_libretro.so $(ADAPTER_OBJECTS) build/libdsperate_core.a $(LDFLAGS)
 
 shared: $(if $(ADAPTER_OBJECTS),dsperate_libretro.so,)
 
@@ -130,6 +137,14 @@ build/host/core/%.o: $(DS_ROOT)/src/core/%.cpp $(HOST_CONFIG_STAMP)
 build/host/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c $(HOST_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CPPFLAGS) $(CFLAGS) $(MINIZ_$(notdir $*)_FLAGS) -c $< -o $@
+
+build/core/%.o: $(DS_ROOT)/src/core/%.c $(CORE_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-lto -c $< -o $@
+
+build/host/core/%.o: $(DS_ROOT)/src/core/%.c $(HOST_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CPPFLAGS) $(CFLAGS) -fno-lto -c $< -o $@
 
 build/host/test/%.o: %.cpp $(HOST_CONFIG_STAMP)
 	@mkdir -p $(dir $@)

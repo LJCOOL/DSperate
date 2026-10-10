@@ -37,8 +37,18 @@ std::size_t retro_get_memory_size(unsigned);
 static bool smoke_pixel_format_requested;
 static bool smoke_pixel_format_accepted;
 static bool smoke_accept_pixel_format = true;
+static bool smoke_native_accept = false;
+static unsigned smoke_native_frames = 0;
 
 static bool smokeEnvironment(unsigned cmd, void* data) {
+  if (cmd == 0x20000001u) {
+    if (!smoke_native_accept) return false;
+    struct Native { std::uint32_t version; const std::uint32_t* top; const std::uint32_t* bottom; };
+    const auto* native = static_cast<const Native*>(data);
+    assert(native && native->version == 1 && native->top && native->bottom);
+    ++smoke_native_frames;
+    return true;
+  }
   if (cmd == RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY) {
     *static_cast<const char**>(data) = "/tmp";
     return true;
@@ -88,6 +98,17 @@ int main() {
   assert(!parse_worker_setting("4", 3, 3).valid);
   assert(!parse_worker_setting("2x", 3, 3).valid);
   assert(!parse_worker_setting(" 2", 3, 3).valid);
+
+  const auto bins_default = ds::gpu::parse_raster_bins(nullptr);
+  assert(bins_default.value == 8 && !bins_default.overridden && bins_default.valid);
+  for (const char* text : {"1", "2", "4", "8", "16", "32"}) {
+    const auto bins = ds::gpu::parse_raster_bins(text);
+    assert(bins.valid && bins.overridden && bins.value == std::strtoul(text, nullptr, 10));
+  }
+  for (const char* text : {"0", "33", "-1", "4x", "", " 4", "4294967296"}) {
+    const auto bins = ds::gpu::parse_raster_bins(text);
+    assert(!bins.valid && bins.overridden && bins.value == 8);
+  }
 
   std::array<std::uint32_t, kScreenWidth * kScreenHeight> top{};
   std::array<std::uint32_t, kScreenWidth * kScreenHeight> bottom{};
@@ -189,6 +210,13 @@ int main() {
     assert(smoke_video_height == 384);
     assert(smoke_video_pitch >= 2048);
     assert(smoke_audio_called);
+    const auto legacy_count = smoke_video_frames;
+    smoke_native_accept = true;
+    retro_run();
+    assert(smoke_native_frames == 1 && smoke_video_frames == legacy_count);
+    smoke_native_accept = false;
+    retro_run();
+    assert(smoke_video_frames == legacy_count + 1);
 
     retro_unload_game();
     smoke_accept_pixel_format = false;

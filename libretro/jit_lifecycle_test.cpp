@@ -3,6 +3,7 @@
 #include "core/nds.h"
 
 #include <cassert>
+#include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
@@ -17,6 +18,7 @@
 namespace {
 
 std::vector<std::string> events;
+int attach_errno = 0;
 bool fail_next_attach = false;
 bool throw_on_attach = false;
 bool throw_on_detach = false;
@@ -65,6 +67,7 @@ bool fakeAttach(ds::NDS& nds, bool arm9, bool arm7) {
   if (throw_on_attach) throw std::runtime_error("attach failed");
   if (fail_next_attach) {
     fail_next_attach = false;
+    if (attach_errno != 0) errno = attach_errno;
     return false;
   }
   return true;
@@ -99,6 +102,19 @@ void failedAttachmentDetachesBeforeDestruction() {
   assert(!owner.jitAttached());
   assert(error == "DSperate JIT attachment failed for ARM9 and ARM7");
   assert(events == std::vector<std::string>({"attach", "detach"}));
+}
+
+void failedAttachmentReportsMappingError() {
+  events.clear();
+  fail_next_attach = true;
+  attach_errno = ENOMEM;
+  std::string error;
+  dsperate_adapter::JitNdsOwner owner(fakeHooks());
+  assert(!owner.publish(std::make_unique<ds::NDS>(), error));
+  assert(error.find("errno=" + std::to_string(ENOMEM)) != std::string::npos);
+  assert(error.find("mmap") != std::string::npos);
+  assert(!owner);
+  attach_errno = 0;
 }
 
 void replacementDetachesBeforeNextAttachment() {
@@ -223,6 +239,7 @@ void benchmarkWindowUsesSessionRelativeFrames() {
 
 int main() {
   failedAttachmentDetachesBeforeDestruction();
+  failedAttachmentReportsMappingError();
   replacementDetachesBeforeNextAttachment();
   destructorDetachesWhileNdsIsAlive();
   throwingAttachDetachesBeforeRethrow();

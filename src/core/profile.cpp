@@ -5,6 +5,8 @@
 #include <cstring>
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -29,7 +31,7 @@ bool census_env(const char* var) {
 }
 
 // "Of which" stages nest inside another scope; excluded from the sum. See profile.h.
-inline bool of_which(Stage s) { return s == JIT_TX || s == JIT_TX_GEN || s == JIT_TX_INSTALL || s == JIT_TX_ICACHE || s == JIT_TX_DECODE || s == JIT_TX_LIVE || s == JIT_TX_EMIT || s == JIT_TX_FINISH || s == GX_RUN || s == W2D_JOIN || s == R3D_STEAL; }
+inline bool of_which(Stage s) { return s == JIT_TX || s == JIT_TX_GEN || s == JIT_TX_INSTALL || s == JIT_TX_ICACHE || s == JIT_TX_DECODE || s == JIT_TX_LIVE || s == JIT_TX_EMIT || s == JIT_TX_FINISH || s == GX_RUN || s == W2D_JOIN || s == R3D_STEAL || (s >= R3D_EDGES && s <= R3D_DEPTH_FUSED); }
 
 const char* const names[COUNT] = {
   "cpu arm9", "cpu arm7", "dma", "gx geometry (of which)",
@@ -39,6 +41,10 @@ const char* const names[COUNT] = {
   "2d worker join (of which)",
   "sched slice loop", "events (timers, dma, fifo; not spu)", "gpu line hooks", "line-0 worker join", "begin_frame", "gx vblank (sort, join)",
   "2d journal/latches", "3d line wait", "3d prep (texcache)", "3d bins stolen (of which)",
+  "3d edges (of which)", "3d depth+attrs (of which)", "3d texture (of which)",
+  "3d shading (of which)", "3d resolve (of which)", "3d scalar (of which)", "3d shadow (of which)",
+  "3d depth generate (of which)", "3d depth test (of which)",
+  "3d perspective factor (of which)", "3d attributes (of which)", "3d depth fused (of which)",
 };
 
 // Stable machine keys for DS_PROFILE_LINE; unlike `names`, must not change on rename.
@@ -46,10 +52,14 @@ const char* const stage_keys[COUNT] = {
   "cpu9", "cpu7", "dma", "gx_geom",
   "bg_draw", "obj_draw", "window", "select", "effects", "output", "capture",
   "r3d_clear", "r3d_spans", "r3d_final", "r3d_wait", "spu",
-  "jit_tx",
+  "jit_tx", "jit_tx_gen", "jit_tx_install", "jit_tx_icache",
+  "jit_tx_decode", "jit_tx_live", "jit_tx_emit", "jit_tx_finish",
   "w2d_join",
   "sched", "events", "gpu_line", "join0", "begin_frame", "gx_vblank",
   "journal", "r3d_line", "r3d_prep", "r3d_steal",
+  "r3d_edges", "r3d_depth_attrs", "r3d_texels", "r3d_shade",
+  "r3d_resolve", "r3d_scalar", "r3d_shadow",
+  "r3d_depth_gen", "r3d_depth_test", "r3d_factor", "r3d_attrs", "r3d_depth_fused",
 };
 
 const char* const count_names[] = {"3d polygon lines", "3d span pixels", "3d resolved pixels",
@@ -109,7 +119,8 @@ const char* const count_names[] = {"3d polygon lines", "3d span pixels", "3d res
   "host ns arm9 in exact-idle slices", "host ns arm7 in exact-idle slices",
   "cycles arm9 drift idle (same regs, pc within 256 bytes)", "cycles arm7 drift idle (same regs, pc within 256 bytes)",
   "host ns arm9 in drift-idle slices", "host ns arm7 in drift-idle slices",
-  "idle cut: probes", "idle cut: probes still idle", "idle cut: arm9 cycles skipped", "idle cut: arm7 cycles skipped"};
+  "idle cut: probes", "idle cut: probes still idle", "idle cut: arm9 cycles skipped", "idle cut: arm7 cycles skipped",
+  "3d factor pixels", "3d factor hidden pixels", "3d factor fallback spans", "factor depth probes", "factor attribute probes", "factor fused probes", "3d fused shade pixels"};
 
 static_assert(sizeof(count_names) / sizeof(*count_names) == C_COUNT,
               "count_names must have exactly one entry per Counter enumerator");
@@ -124,6 +135,7 @@ u64 cnt_mul = [] {
 }
 #endif
 double probe_ns = 0.0;
+namespace { std::atomic<bool> collection_failed{false}; }
 
 namespace {
 // The cost of one probe, measured on a scratch accumulator so the stages
@@ -153,17 +165,35 @@ std::vector<Accum*>& accs() { static std::vector<Accum*> v; return v; }
 
 // One accumulator per thread, owned by the registry and never freed, so
 // totals survive a band worker outliving or predeceasing `report`.
-Accum* make_acc() {
-  Accum* a = new Accum();
-  { std::lock_guard<std::mutex> lk(accs_mutex()); a->tid = static_cast<u32>(accs().size()); accs().push_back(a); }
-  acc = a;
-  static std::once_flag once;
-  if (enabled) std::call_once(once, [] { calibrate_probe(200000); });
-  return a;
+Accum* make_acc() noexcept {
+  try {
+    std::unique_ptr<Accum> a(new Accum());
+    { std::lock_guard<std::mutex> lk(accs_mutex()); a->tid = static_cast<u32>(accs().size()); accs().push_back(a.get()); }
+    acc = a.release();
+    static std::once_flag once;
+    if (enabled) std::call_once(once, [] { calibrate_probe(200000); });
+    return acc;
+  } catch (...) {
+    // A Scope destructor must never throw, including on a worker's first probe.
+    collection_failed.store(true, std::memory_order_relaxed);
+    if (acc) return acc;
+    thread_local Accum discarded;
+    return &discarded;
+  }
 }
 // A stage's time less what its own probes cost.
 inline u64 net_ns(const Accum& a, u32 i) {
-  const u64 cost = static_cast<u64>(static_cast<double>(a.probes[i]) * probe_ns);
+  u64 probes = a.probes[i];
+  // The manually timed parent includes the new child probes' overhead too.
+  if (i == R3D_SPANS)
+    for (u32 child = R3D_EDGES; child <= R3D_DEPTH_FUSED; ++child) probes += a.probes[child];
+  if (i == R3D_DEPTH_ATTRS)
+    for (u32 child = R3D_DEPTH_GEN; child <= R3D_DEPTH_FUSED; ++child) probes += a.probes[child];
+  // Factor generation nests in either depth generation or attributes.
+  // Its cost is charged to the actual parent through a separate accumulator.
+  if (i == R3D_DEPTH_GEN || i == R3D_ATTRS) probes += a.count[i == R3D_DEPTH_GEN ? C_FACTOR_DEPTH_PROBES : C_FACTOR_ATTR_PROBES];
+  if (i == R3D_DEPTH_FUSED) probes += a.count[C_FACTOR_FUSED_PROBES];
+  const u64 cost = static_cast<u64>(static_cast<double>(probes) * probe_ns);
   return a.ns[i] > cost ? a.ns[i] - cost : 0;
 }
 } // namespace detail
@@ -179,17 +209,37 @@ std::vector<FrameNs> frame_series;
 u64 frame_last_ns[COUNT];
 u64 frame_last_workers, frame_last_probes;
 u64 frame_last_cyc, frame_last_slices;
+u32 calibration_frames = 0;
 } // namespace
+
+void reset() {
+  if (enabled) return;
+  std::lock_guard<std::mutex> lk(detail::accs_mutex());
+  for (Accum* a : detail::accs()) {
+    const u32 tid = a->tid;
+    *a = Accum{};
+    a->tid = tid;
+  }
+  std::vector<FrameNs>().swap(frame_series);
+  collection_failed.store(false, std::memory_order_relaxed);
+  std::memset(frame_last_ns, 0, sizeof(frame_last_ns));
+  frame_last_workers = frame_last_probes = frame_last_cyc = frame_last_slices = 0;
+  calibration_frames = 0;
+  probe_ns = 0.0;
+  async_window = census_same_list = false;
+  ds::cpu::reset_idle_loop_stats();
+}
 
 void frame_mark() {
   if (!enabled) return;
-  { static u32 frames = 0; if (++frames % 256 == 0) calibrate_probe(5000); }   // ~0.4 ms, once every 256 frames
+  { if (probe_ns == 0.0) calibrate_probe(200000);
+    else if (++calibration_frames % 256 == 0) calibrate_probe(5000); }   // ~0.4 ms, once every 256 frames
   u64 now[COUNT] = {}; u64 workers = 0, probes = 0;
   {
     std::lock_guard<std::mutex> lk(detail::accs_mutex());
     for (const Accum* a : detail::accs()) {
       if (a->tid == 0) for (u32 i = 0; i < COUNT; ++i) { now[i] = detail::net_ns(*a, i); probes += a->probes[i]; }
-      else             for (u32 i = 0; i < COUNT; ++i) workers += detail::net_ns(*a, i);
+      else             for (u32 i = 0; i < COUNT; ++i) if (!of_which(static_cast<Stage>(i))) workers += detail::net_ns(*a, i);
     }
   }
   FrameNs d{};
@@ -218,7 +268,7 @@ void deduct_probe_overhead(std::vector<double>& frame_ms, std::vector<double>* w
   }
 }
 
-void frame_breakdown(const std::vector<double>& frame_ms) {
+void frame_breakdown(const std::vector<double>& frame_ms, std::FILE* out) {
   // frame_mark runs every frame; frame_ms may start later (--stats-from), so align to the tail.
   if (!enabled || frame_series.empty() || frame_series.size() < frame_ms.size()) return;
   if (frame_series.size() > frame_ms.size())
@@ -232,8 +282,10 @@ void frame_breakdown(const std::vector<double>& frame_ms) {
   static const int tail_pct = [] { const char* e = std::getenv("DS_PROFILE_TAIL"); const int v = e ? std::atoi(e) : 99; return v >= 50 && v <= 99 ? v : 99; }();
   const size_t n99 = std::max<size_t>(1, n * static_cast<size_t>(100 - tail_pct) / 100);
   const std::vector<size_t> tail(order.end() - static_cast<long>(n99), order.end());
-  const std::vector<size_t> mid(order.begin() + static_cast<long>(n * 2 / 5),
-                                order.begin() + static_cast<long>(n * 3 / 5));
+  const size_t mid_begin = n * 2 / 5;
+  const size_t mid_end = std::max(mid_begin + 1, n * 3 / 5);
+  const std::vector<size_t> mid(order.begin() + static_cast<long>(mid_begin),
+                                order.begin() + static_cast<long>(mid_end));
   struct Group { double ms = 0, stage[COUNT] = {}, workers = 0, untimed = 0; };
   auto mean = [&](const std::vector<size_t>& idx) {
     Group g;
@@ -252,42 +304,42 @@ void frame_breakdown(const std::vector<double>& frame_ms) {
   };
   // Fastest fifth too: for titles alternating heavy/light frames, the delta
   // between this and the middle column is what the heavy frame adds.
-  const std::vector<size_t> low(order.begin(), order.begin() + static_cast<long>(n / 5));
+  const std::vector<size_t> low(order.begin(), order.begin() + static_cast<long>(std::max<size_t>(1, n / 5)));
   const Group m = mean(mid), t = mean(tail), l = mean(low);
-  std::fprintf(stderr, "[frames] stage breakdown, mean of fastest fifth (%zu frames), typical (middle 20%%, %zu frames) and p%d tail (%zu frames), sorted by what the tail adds:\n",
+  std::fprintf(out, "[frames] stage breakdown, mean of fastest fifth (%zu frames), typical (middle 20%%, %zu frames) and p%d tail (%zu frames), sorted by what the tail adds:\n",
                low.size(), mid.size(), tail_pct, tail.size());
-  std::fprintf(stderr, "[frames] %-16s %9s %9s %6s%d ms %9s\n", "stage", "fast ms", "typ ms", "p", tail_pct, "delta");
+  std::fprintf(out, "[frames] %-16s %9s %9s %6s%d ms %9s\n", "stage", "fast ms", "typ ms", "p", tail_pct, "delta");
   std::vector<u32> rows(COUNT);
   for (u32 s = 0; s < COUNT; ++s) rows[s] = s;
   std::sort(rows.begin(), rows.end(), [&](u32 a, u32 b) { return t.stage[a] - m.stage[a] > t.stage[b] - m.stage[b]; });
   for (u32 s : rows)
     if (m.stage[s] >= 0.0005 || t.stage[s] >= 0.0005)
-      std::fprintf(stderr, "[frames] %-16s %9.3f %9.3f %9.3f %+9.3f\n", names[s], l.stage[s], m.stage[s], t.stage[s], t.stage[s] - m.stage[s]);
-  std::fprintf(stderr, "[frames] %-16s %9.3f %9.3f %9.3f %+9.3f   (frame_ms minus the timed stages, excluding the \"of which\" rows)\n",
+      std::fprintf(out, "[frames] %-16s %9.3f %9.3f %9.3f %+9.3f\n", names[s], l.stage[s], m.stage[s], t.stage[s], t.stage[s] - m.stage[s]);
+  std::fprintf(out, "[frames] %-16s %9.3f %9.3f %9.3f %+9.3f   (frame_ms minus the timed stages, excluding the \"of which\" rows)\n",
                "untimed", l.untimed, m.untimed, t.untimed, t.untimed - m.untimed);
-  std::fprintf(stderr, "[frames] %-16s %9.3f %9.3f %9.3f %+9.3f   (overlaps the band wait; not part of the wall time)\n",
+  std::fprintf(out, "[frames] %-16s %9.3f %9.3f %9.3f %+9.3f   (overlaps the band wait; not part of the wall time)\n",
                "band workers", l.workers, m.workers, t.workers, t.workers - m.workers);
-  std::fprintf(stderr, "[frames] %-16s %9.3f %9.3f %9.3f %+9.3f\n", "frame total", l.ms, m.ms, t.ms, t.ms - m.ms);
+  std::fprintf(out, "[frames] %-16s %9.3f %9.3f %9.3f %+9.3f\n", "frame total", l.ms, m.ms, t.ms, t.ms - m.ms);
   const size_t worst_n = std::min<size_t>(6, n);
   {
     // Median frame as calibration: 1.00x = one frame of emulated cycles (1,120,380); a spike above 1.00x was catching up.
     const size_t md = order[n / 2];
-    std::fprintf(stderr, "[frames] median frame #%-5zu %7.3f ms  [cyc %.2fx slices %llu]\n",
+    std::fprintf(out, "[frames] median frame #%-5zu %7.3f ms  [cyc %.2fx slices %llu]\n",
                  md, frame_ms[md], static_cast<double>(frame_series[md].cyc) / 1120380.0,
                  static_cast<unsigned long long>(frame_series[md].slices));
   }
-  std::fprintf(stderr, "[frames] worst %zu frames:\n", worst_n);
+  std::fprintf(out, "[frames] worst %zu frames:\n", worst_n);
   for (size_t k = 0; k < worst_n; ++k) {
     const size_t i = order[n - 1 - k];
     double timed = 0;
     std::vector<u32> top(COUNT);
-    for (u32 s = 0; s < COUNT; ++s) { top[s] = s; timed += frame_series[i].ns[s] / 1e6; }
+    for (u32 s = 0; s < COUNT; ++s) { top[s] = s; if (!of_which(static_cast<Stage>(s))) timed += frame_series[i].ns[s] / 1e6; }
     std::sort(top.begin(), top.end(), [&](u32 a, u32 b) { return frame_series[i].ns[a] > frame_series[i].ns[b]; });
-    std::fprintf(stderr, "[frames]   #%-5zu %7.3f ms:", i, frame_ms[i]);
+    std::fprintf(out, "[frames]   #%-5zu %7.3f ms:", i, frame_ms[i]);
     for (size_t s = 0; s < 3 && frame_series[i].ns[top[s]]; ++s)
-      std::fprintf(stderr, " %s %.3f", names[top[s]], frame_series[i].ns[top[s]] / 1e6);
-    std::fprintf(stderr, " untimed %.3f", frame_ms[i] - timed);
-    std::fprintf(stderr, "  [cyc %.2fx slices %llu]\n",
+      std::fprintf(out, " %s %.3f", names[top[s]], frame_series[i].ns[top[s]] / 1e6);
+    std::fprintf(out, " untimed %.3f", frame_ms[i] - timed);
+    std::fprintf(out, "  [cyc %.2fx slices %llu]\n",
                  static_cast<double>(frame_series[i].cyc) / 1120380.0,
                  static_cast<unsigned long long>(frame_series[i].slices));
   }
@@ -296,11 +348,11 @@ void frame_breakdown(const std::vector<double>& frame_ms) {
   // path, appended to. DS_PROFILE_LABEL names the run.
   const char* line_to = std::getenv("DS_PROFILE_LINE");
   if (!line_to || !*line_to) return;
-  std::FILE* out = stderr;
+  std::FILE* json_out = out;
   bool close_out = false;
   if (std::strcmp(line_to, "-") != 0 && std::strcmp(line_to, "1") != 0) {
-    out = std::fopen(line_to, "a");
-    if (!out) { std::fprintf(stderr, "[profile] cannot append to %s\n", line_to); return; }
+    json_out = std::fopen(line_to, "a");
+    if (!json_out) { std::fprintf(out, "[profile] cannot append to %s\n", line_to); return; }
     close_out = true;
   }
   u64 counts[C_COUNT] = {};
@@ -314,26 +366,26 @@ void frame_breakdown(const std::vector<double>& frame_ms) {
     return frame_ms[order[k]];
   };
   const char* label = std::getenv("DS_PROFILE_LABEL");
-  if (close_out) std::fprintf(out, "%s", "");
-  std::fprintf(out, "{\"label\":\"%s\",\"frames\":%zu", label ? label : "", n);
-  std::fprintf(out, ",\"ms\":{\"mean\":%.4f,\"median\":%.4f,\"p90\":%.4f,\"p95\":%.4f,\"p99\":%.4f,\"max\":%.4f}",
+  if (close_out) std::fprintf(json_out, "%s", "");
+  std::fprintf(json_out, "{\"label\":\"%s\",\"frames\":%zu", label ? label : "", n);
+  std::fprintf(json_out, ",\"ms\":{\"mean\":%.4f,\"median\":%.4f,\"p90\":%.4f,\"p95\":%.4f,\"p99\":%.4f,\"max\":%.4f}",
                m.ms, pct(0.50), pct(0.90), pct(0.95), pct(0.99), frame_ms[order[n - 1]]);
-  std::fprintf(out, ",\"typ\":{");
+  std::fprintf(json_out, ",\"typ\":{");
   bool first = true;
   for (u32 i = 0; i < COUNT; ++i) {
     if (m.stage[i] < 5e-5) continue;   // below a twentieth of a microsecond a frame, not signal
-    std::fprintf(out, "%s\"%s\":%.4f", first ? "" : ",", stage_keys[i], m.stage[i]);
+    std::fprintf(json_out, "%s\"%s\":%.4f", first ? "" : ",", stage_keys[i], m.stage[i]);
     first = false;
   }
-  std::fprintf(out, "},\"typ_untimed\":%.4f,\"typ_workers\":%.4f", m.untimed, m.workers);
-  std::fprintf(out, ",\"p99\":{");
+  std::fprintf(json_out, "},\"typ_untimed\":%.4f,\"typ_workers\":%.4f", m.untimed, m.workers);
+  std::fprintf(json_out, ",\"p99\":{");
   first = true;
   for (u32 i = 0; i < COUNT; ++i) {
     if (t.stage[i] < 5e-5) continue;
-    std::fprintf(out, "%s\"%s\":%.4f", first ? "" : ",", stage_keys[i], t.stage[i]);
+    std::fprintf(json_out, "%s\"%s\":%.4f", first ? "" : ",", stage_keys[i], t.stage[i]);
     first = false;
   }
-  std::fprintf(out, "},\"p99_untimed\":%.4f,\"p99_workers\":%.4f", t.untimed, t.workers);
+  std::fprintf(json_out, "},\"p99_untimed\":%.4f,\"p99_workers\":%.4f", t.untimed, t.workers);
   // Fixed set of workload counters so two runs can be diffed.
   struct { const char* k; Counter c; } kCounts[] = {
     {"slices", C_SLICES}, {"gx_swap", C_GX_SWAP}, {"gx_read_gxstat", C_GX_READ_GXSTAT},
@@ -341,17 +393,19 @@ void frame_breakdown(const std::vector<double>& frame_ms) {
     {"2d_lines", C_2D_LINES}, {"2d_lazy_frames", C_2D_LAZY_FRAMES}, {"2d_trap_hits", C_2D_TRAP_HITS},
     {"dma_starts", C_DMA_STARTS}, {"cyc_total", C_CYC_TOTAL}, {"cyc_idle_skipped", C_CYC_IDLE_SKIPPED},
   };
-  std::fprintf(out, ",\"counts\":{");
+  std::fprintf(json_out, ",\"counts\":{");
   for (size_t i = 0; i < sizeof(kCounts) / sizeof(*kCounts); ++i)
-    std::fprintf(out, "%s\"%s\":%llu", i ? "" : "", kCounts[i].k, (unsigned long long)counts[kCounts[i].c]),
-    std::fprintf(out, "%s", i + 1 < sizeof(kCounts) / sizeof(*kCounts) ? "," : "");
-  std::fprintf(out, "}}\n");
-  if (close_out) std::fclose(out);
+    std::fprintf(json_out, "%s\"%s\":%llu", i ? "" : "", kCounts[i].k, (unsigned long long)counts[kCounts[i].c]),
+    std::fprintf(json_out, "%s", i + 1 < sizeof(kCounts) / sizeof(*kCounts) ? "," : "");
+  std::fprintf(json_out, "}}\n");
+  if (close_out) std::fclose(json_out);
   else std::fflush(out);
 }
 
 // Called from the emulation thread after band workers are idle; a plain lock is enough.
-void report() {
+void report(std::FILE* out) {
+  if (collection_failed.load(std::memory_order_relaxed))
+    std::fprintf(out, "[profile] incomplete: accumulator registration failed\n");
   Accum t;
   {
     std::lock_guard<std::mutex> lk(detail::accs_mutex());
@@ -363,7 +417,7 @@ void report() {
   {
     u64 probes = 0;
     for (u32 i = 0; i < COUNT; ++i) probes += t.probes[i];
-    std::fprintf(stderr, "[profile] probe cost %.0f ns each, %llu probes: %.1f ms removed from the stages below (and from frame ms, per frame)\n",
+    std::fprintf(out, "[profile] probe cost %.0f ns each, %llu probes: %.1f ms removed from the stages below (and from frame ms, per frame)\n",
                  probe_ns, static_cast<unsigned long long>(probes), static_cast<double>(probes) * probe_ns / 1e6);
   }
   const u64* ns = t.ns;
@@ -372,14 +426,14 @@ void report() {
   for (u32 i = 0; i < COUNT; ++i) if (!of_which(static_cast<Stage>(i))) total += ns[i];
   if (!total) return;
   for (u32 i = 0; i < C_COUNT; ++i)
-    if (count[i]) std::fprintf(stderr, "[profile] %-20s %12llu\n", count_names[i], static_cast<unsigned long long>(count[i]));
+    if (count[i] && i != C_FACTOR_DEPTH_PROBES && i != C_FACTOR_ATTR_PROBES && i != C_FACTOR_FUSED_PROBES) std::fprintf(out, "[profile] %-20s %12llu\n", count_names[i], static_cast<unsigned long long>(count[i]));
   {
     const auto& il = ds::cpu::idle_loop_stats();
-    std::fprintf(stderr, "[profile] idle-loop: queries %llu hits %llu analyses %llu\n",
+    std::fprintf(out, "[profile] idle-loop: queries %llu hits %llu analyses %llu\n",
                  (unsigned long long)il.queries, (unsigned long long)il.hits, (unsigned long long)il.analyses);
     for (u32 r = 1; r < 12; ++r)
       if (il.by_reason[r])
-        std::fprintf(stderr, "[profile]   reject %-14s %10llu\n",
+        std::fprintf(out, "[profile]   reject %-14s %10llu\n",
                      ds::cpu::idle_reject_name(static_cast<ds::cpu::IdleReject>(r)),
                      (unsigned long long)il.by_reason[r]);
   }
@@ -388,21 +442,21 @@ void report() {
     std::lock_guard<std::mutex> lk(detail::accs_mutex());
     for (const Accum* a : detail::accs()) {
       u64 t = 0;
-      for (u32 i = 0; i < COUNT; ++i) t += a->ns[i];
+      for (u32 i = 0; i < COUNT; ++i) if (!of_which(static_cast<Stage>(i))) t += detail::net_ns(*a, i);
       if (!t) continue;
-      std::fprintf(stderr, "[profile] --- thread %u (%s), %.1f ms of stage time\n", a->tid,
+      std::fprintf(out, "[profile] --- thread %u (%s), %.1f ms of stage time\n", a->tid,
                    a->tid == 0 ? "emulation" : "band worker", t / 1e6);
       for (u32 i = 0; i < COUNT; ++i)
-        if (a->ns[i]) std::fprintf(stderr, "[profile]     %-14s %9.1f %5.1f%%\n", names[i], a->ns[i] / 1e6, 100.0 * a->ns[i] / t);
+        if (a->ns[i]) std::fprintf(out, "[profile]     %-14s %9.1f %5.1f%%\n", names[i], detail::net_ns(*a, i) / 1e6, 100.0 * detail::net_ns(*a, i) / t);
       for (u32 i = 0; i < C_COUNT; ++i)
         if (a->count[i] && (i == C_POLY_LINES || i == C_SPAN_PIXELS || i == C_RESOLVED_PIXELS || i == C_2D_LINES))
-          std::fprintf(stderr, "[profile]     %-24s %12llu\n", count_names[i], (unsigned long long)a->count[i]);
+          std::fprintf(out, "[profile]     %-24s %12llu\n", count_names[i], (unsigned long long)a->count[i]);
     }
   }
-  std::fprintf(stderr, "[profile] %-14s %9s %6s %12s\n", "stage", "ms", "%", "probes");
+  std::fprintf(out, "[profile] %-14s %9s %6s %12s\n", "stage", "ms", "%", "probes");
   for (u32 i = 0; i < COUNT; ++i)
-    if (ns[i] || t.probes[i]) std::fprintf(stderr, "[profile] %-14s %9.1f %5.1f%% %12llu\n", names[i], ns[i] / 1e6, 100.0 * ns[i] / total, static_cast<unsigned long long>(t.probes[i]));
-  std::fprintf(stderr, "[profile] %-14s %9.1f  (excludes the \"of which\" rows)\n", "sum", total / 1e6);
+    if (ns[i] || t.probes[i]) std::fprintf(out, "[profile] %-14s %9.1f %5.1f%% %12llu\n", names[i], ns[i] / 1e6, 100.0 * ns[i] / total, static_cast<unsigned long long>(t.probes[i]));
+  std::fprintf(out, "[profile] %-14s %9.1f  (excludes the \"of which\" rows)\n", "sum", total / 1e6);
 }
 
 } // namespace ds::prof

@@ -38,5 +38,6 @@ struct IdleLoopStats {
   u64 by_reason[12];   // indexed by IdleReject
 };
 const IdleLoopStats& idle_loop_stats();
+void reset_idle_loop_stats();
 
 }  // namespace ds::cpu

@@ -4,6 +4,7 @@
 #include "core/types.h"
 
 #include <chrono>
+#include <cstdio>
 #include <vector>
 
 namespace ds::prof {
@@ -29,6 +30,10 @@ enum Stage : u32 {
   R3D_LINE,     // asking the 3D raster for a line
   R3D_PREP,     // Renderer3D::render up to band dispatch
   R3D_STEAL,    // "of which": bins the caller drew instead of waiting for a worker
+  // Subdivisions of R3D_SPANS, excluded from additive totals.
+  R3D_EDGES, R3D_DEPTH_ATTRS, R3D_TEXELS, R3D_SHADE,
+  R3D_RESOLVE, R3D_SCALAR, R3D_SHADOW,
+  R3D_DEPTH_GEN, R3D_DEPTH_TEST, R3D_FACTOR, R3D_ATTRS, R3D_DEPTH_FUSED,
   COUNT
 };
 // DS_PROFILE=1: the stage probes (Scope) and the frame series -- cheap
@@ -148,6 +153,9 @@ enum Counter : u32 { C_POLY_LINES, C_SPAN_PIXELS, C_RESOLVED_PIXELS, C_TEX_FAST,
   // The idle cut (Scheduler::cut_*): probes run, probes that found the CPU
   // still idle, and the slice cycles those let each CPU skip.
   C_CUT_PROBES, C_CUT_HITS, C_CYC_CUT_A9, C_CYC_CUT_A7,
+  C_FACTOR_PIXELS, C_FACTOR_HIDDEN, C_FACTOR_FALLBACK,
+  C_FACTOR_DEPTH_PROBES, C_FACTOR_ATTR_PROBES, C_FACTOR_FUSED_PROBES,
+  C_SHADE_FUSED_PX,
   C_COUNT };
 // Deduced-size definition in profile.cpp, static_assert'd against C_COUNT;
 // a fixed-size [C_COUNT] array would silently pad a short initialiser with
@@ -184,23 +192,26 @@ extern double probe_ns;
 void deduct_probe_overhead(std::vector<double>& frame_ms, std::vector<double>* work_ms);
 namespace detail {
 extern thread_local Accum* acc;
-Accum* make_acc();                                  // registers a new one (once per thread)
+Accum* make_acc() noexcept;                                  // registers a new one (once per thread)
 inline Accum* get() { Accum* a = acc; return a ? a : make_acc(); }
 }
 
+inline void add_light(Counter c, u64 n) { if (enabled) detail::get()->count[c] += n; }
 inline void add(Counter c, u64 n) { if (heavy) detail::get()->count[c] += n; }
 inline u64 count(Counter c) { return heavy ? detail::get()->count[c] : 0; }
 inline void add_ns(Stage s, u64 n) { if (enabled) detail::get()->ns[s] += n; }
 // A manual pair of now_ns() reads around `s`: counted as a probe, so its
 // own cost comes off like a Scope's.
 inline void add_timed(Stage s, u64 n) { if (enabled) { Accum* a = detail::get(); a->ns[s] += n; ++a->probes[s]; } }
-void report();
+// Call only with profiling disabled and all rendering workers quiescent.
+void reset();
+void report(std::FILE* out = stderr);
 
 // frame_mark() snapshots stage accumulators at a frame boundary (call where
 // the frontend closes its frame_ms sample); frame_breakdown() then shows
 // what the p99 frames spend time on that the report()'s whole-run view hides.
 void frame_mark();
-void frame_breakdown(const std::vector<double>& frame_ms);
+void frame_breakdown(const std::vector<double>& frame_ms, std::FILE* out = stderr);
 
 // A stack object; `on` lets a caller skip timing some invocations without
 // heap-allocating the scope conditionally.

@@ -269,6 +269,7 @@ void invalidate_idle_loops() {
 }
 
 const IdleLoopStats& idle_loop_stats() { return g_stats; }
+void reset_idle_loop_stats() { g_stats = {}; }
 IdleReject idle_loop_last_reject() { return g_reject; }
 const char* idle_reject_name(IdleReject r) {
   switch (r) {

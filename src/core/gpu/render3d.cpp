@@ -670,7 +670,6 @@ void Renderer3D::setup_left_edge(Edge& e, s32 y) const {
   }
   const Vertex &a = gx_->vertex(p.vtx[e.cur_vl]), &b = gx_->vertex(p.vtx[e.next_vl]);
   e.xl = e.left.setup(a.sx, b.sx, a.sy, b.sy, p.w[e.cur_vl], p.w[e.next_vl], y, p.wbuffer);
-  refresh_edge_state(e);
 }
 
 void Renderer3D::setup_right_edge(Edge& e, s32 y) const {
@@ -682,7 +681,17 @@ void Renderer3D::setup_right_edge(Edge& e, s32 y) const {
   }
   const Vertex &a = gx_->vertex(p.vtx[e.cur_vr]), &b = gx_->vertex(p.vtx[e.next_vr]);
   e.xr = e.right.setup(a.sx, b.sx, a.sy, b.sy, p.w[e.cur_vr], p.w[e.next_vr], y, p.wbuffer);
-  refresh_edge_state(e);
+}
+
+// Both sides may change at the same scanline. Refresh the shared cache once
+// after the cursor and slope updates, instead of once per side.
+[[gnu::always_inline]] inline void Renderer3D::setup_scanline_edges(Edge& e, s32 y) const {
+  const Polygon& p = *e.poly;
+  const bool left = y >= gx_->vertex(p.vtx[e.next_vl]).sy && e.cur_vl != p.vbot;
+  const bool right = y >= gx_->vertex(p.vtx[e.next_vr]).sy && e.cur_vr != p.vbot;
+  if (left) setup_left_edge(e, y);
+  if (right) setup_right_edge(e, y);
+  if (left || right) refresh_edge_state(e);
 }
 
 // Reset a polygon's edge cursors to its top line (as setup_polygon leaves
@@ -895,8 +904,7 @@ void Renderer3D::render_shadow_mask_line(Edge& e, s32 y) {
   prev_shadow_mask_[srow] = true;
 
   if (p.ytop != p.ybot) {
-    if (y >= gx_->vertex(p.vtx[e.next_vl]).sy && e.cur_vl != p.vbot) setup_left_edge(e, y);
-    if (y >= gx_->vertex(p.vtx[e.next_vr]).sy && e.cur_vr != p.vbot) setup_right_edge(e, y);
+    setup_scanline_edges(e, y);
   }
   s32 xstart = e.xl, xend = e.xr;
   s32 wl = e.left.interp.interpolate(p.w[e.cur_vl], p.w[e.next_vl]);
@@ -1778,8 +1786,7 @@ void Renderer3D::precompute_lines(Edge& e, s32 y0, s32 y1) {
   for (s32 y = y0; y < y1; ++y) {
     LineSpan& ls = lines_[static_cast<u32>(y - y0)];
     if (!flat) {
-      if (y >= gx_->vertex(p.vtx[e.next_vl]).sy && e.cur_vl != p.vbot) setup_left_edge(e, y);
-      if (y >= gx_->vertex(p.vtx[e.next_vr]).sy && e.cur_vr != p.vbot) setup_right_edge(e, y);
+      setup_scanline_edges(e, y);
     }
     s32 xstart = e.xl, xend = e.xr;
     // Both edges' w and attributes, computed per edge (the swap below only
@@ -1875,8 +1882,7 @@ void Renderer3D::precompute_lines(Edge& e, s32 y0, s32 y1) {
   for (s32 y = y0; y < y1; ++y) {
     LineSpan& ls = lines_[static_cast<u32>(y - y0)];
     if (!flat) {
-      if (y >= gx_->vertex(p.vtx[e.next_vl]).sy && e.cur_vl != p.vbot) setup_left_edge(e, y);
-      if (y >= gx_->vertex(p.vtx[e.next_vr]).sy && e.cur_vr != p.vbot) setup_right_edge(e, y);
+      setup_scanline_edges(e, y);
     }
     s32 xstart = e.xl, xend = e.xr;
     s32 wl = e.left.interp.interpolate(e.wcl, e.wnl);
@@ -3239,6 +3245,7 @@ void Renderer3D::seed_active(s32 y) {
       // from the top, or its segment starts below y and extrapolates garbage.
       if (gx_->vertex(p.vtx[e.cur_vl]).sy > y || gx_->vertex(p.vtx[e.cur_vr]).sy > y) rewind_edge(e);
       setup_left_edge(e, y); setup_right_edge(e, y);
+      refresh_edge_state(e);
     }
   }
 }

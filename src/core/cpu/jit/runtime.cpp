@@ -847,9 +847,9 @@ void report(std::FILE* out) {
       std::fclose(f);
     }
   }
-  std::fprintf(out, "[jit] blocks %llu, inline instrs %llu, fallback executions %llu, slow accesses %llu, entries %llu, invalidated %llu, revived %llu, flushes %llu\n",
+  std::fprintf(out, "[jit] blocks %llu, inline instrs %llu, fallback executions %llu, slow accesses %llu, entries %llu (arm9 %llu, arm7 %llu), invalidated %llu, revived %llu, flushes %llu\n",
                (unsigned long long)s.blocks_translated, (unsigned long long)s.instrs_translated, (unsigned long long)s.instrs_fallback,
-               (unsigned long long)s.slow_accesses, (unsigned long long)s.entries, (unsigned long long)s.blocks_invalidated, (unsigned long long)s.blocks_revived, (unsigned long long)s.flushes);
+               (unsigned long long)s.slow_accesses, (unsigned long long)s.entries, (unsigned long long)s.entries_arm9, (unsigned long long)s.entries_arm7, (unsigned long long)s.blocks_invalidated, (unsigned long long)s.blocks_revived, (unsigned long long)s.flushes);
   if (g_rt.cpus[0].fastmem || g_rt.cpus[1].fastmem)
     std::fprintf(out, "[jit] fastmem: %llu site faults (rewritten to the walk), %zu guest sites on the walk, %zu registered sites\n",
                  static_cast<unsigned long long>(g_rt.fm_faults), g_rt.fm_slow.size() + g_rt.fm_ring_n, g_rt.fm_rels.size());
@@ -974,6 +974,8 @@ const void* lookup(CpuContext& cpu) {
     if (!native) { reset_arena(); continue; }
     cpu.hot.alerts = 0;
     r.stats.entries++;
+    if (jc.arm9) r.stats.entries_arm9++;
+    else r.stats.entries_arm7++;
     return native;
   }
 }

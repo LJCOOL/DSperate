@@ -18,6 +18,8 @@ struct Stats {
   u64 blocks_invalidated = 0;
   u64 flushes = 0;
   u64 entries = 0;             // native entries (one per scheduler slice at most)
+  u64 entries_arm9 = 0;
+  u64 entries_arm7 = 0;
   u64 code_bytes = 0;          // native bytes emitted (cold sections included)
   u64 hot_bytes = 0;           // of which hot-section (fast path) bytes
   u64 slow_accesses = 0;       // loads/stores that left the inline page-table path

@@ -1327,7 +1327,7 @@ void Renderer3D::span_texels(const Shade& sh, SpanBuf& sb, s32 ca, s32 cb) const
   u32* col = sb.tcol + off; u32* alp = sb.talp + off;
   // Only the live groups of the pass plane (see live_runs): a dead group's
   // texels are never read, by the shader (which skips it too) or the resolve.
-  if (const GatherNFn g = reinterpret_cast<GatherNFn>(sh.gather4)) {
+  if (const GatherNFn g = reinterpret_cast<GatherNFn>(const_cast<void*>(sh.gather4))) {
     const prof::Counter c = sh.texels ? prof::C_TEX_FAST : (sh.fmt == 5 ? prof::C_TEX_SLOW_FMT5 : prof::C_TEX_FAST);
     live_runs(sb.pass + off, n, [&](u32 k, u32 len) {
       const u32 len4 = (len + 3) & ~3u;

@@ -6,18 +6,28 @@
 
 #include <cstring>
 
+#if defined(__APPLE__)
+#define DSPERATE_FONT_SECTION "\t.section __TEXT,__const\n"
+#define DSPERATE_FONT_PREFIX "_"
+#define DSPERATE_FONT_PREVIOUS ""
+#else
+#define DSPERATE_FONT_SECTION "\t.section .rodata.dsperate_dsi_font,\"a\",%progbits\n"
+#define DSPERATE_FONT_PREFIX ""
+#define DSPERATE_FONT_PREVIOUS "\t.previous\n"
+#endif
+
 // The directory comes from CMake (DSPERATE_DSI_FONT_DIR), absolute.
 #define DSPERATE_FONT_BLOB(sym, file)          \
   "\t.balign 4\n"                              \
-  "\t.globl " sym "_begin\n" sym "_begin:\n"    \
+  "\t.globl " DSPERATE_FONT_PREFIX sym "_begin\n" DSPERATE_FONT_PREFIX sym "_begin:\n"    \
   "\t.incbin \"" DSPERATE_DSI_FONT_DIR "/" file "\"\n" \
-  "\t.globl " sym "_end\n" sym "_end:\n"
+  "\t.globl " DSPERATE_FONT_PREFIX sym "_end\n" DSPERATE_FONT_PREFIX sym "_end:\n"
 __asm__(
-  "\t.section .rodata.dsperate_dsi_font,\"a\",%progbits\n"
+  DSPERATE_FONT_SECTION
   DSPERATE_FONT_BLOB("dsperate_dsi_font", "TWLFontTable.dat")
   DSPERATE_FONT_BLOB("dsperate_dsi_font_cn", "TWLFontTable-cn.dat")
   DSPERATE_FONT_BLOB("dsperate_dsi_font_kr", "TWLFontTable-kr.dat")
-  "\t.previous\n");
+  DSPERATE_FONT_PREVIOUS);
 extern "C" const ds::u8 dsperate_dsi_font_begin[], dsperate_dsi_font_end[];
 extern "C" const ds::u8 dsperate_dsi_font_cn_begin[], dsperate_dsi_font_cn_end[];
 extern "C" const ds::u8 dsperate_dsi_font_kr_begin[], dsperate_dsi_font_kr_end[];

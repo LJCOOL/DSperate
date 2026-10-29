@@ -134,6 +134,9 @@ inline Pixel resolve_one(const Pixel* tab, u16 c) {
      under_off; only when under_off is non-zero), else 0. Returns (first<<16)|(last+1) of non-zero entries,   \
      0 if none. n may round up to a multiple of 4. */                                                         \
   u32  NS##depth_candidates(int mode, const s32* z, const u32* dstz, const u32* dstattr, u32 n, u8* pass, u32 under_off); \
+  /* Fused constant/linear Z generation and visibility test; retains generated depths for resolve. */      \
+  u32 NS##span_depth_candidates(int mode, s32 z0, s32 z1, s32 xv0, u32 n, s32 xdiff, s32 xrecip, s32* z, const u32* dstz, const u32* dstattr, u8* pass, u32 under_off); \
+  u32 NS##span_w_depth_candidates(int mode, s32 z0, s32 z1, const u32* fac, u32 n, u32 fmax, s32* z, const u32* dstz, const u32* dstattr, u8* pass, u32 under_off); \
   /* The same for a shadow polygon, steered by the stencil the shadow mask left: bit 0 names the top pixel,   \
      bit 1 the one underneath. pass[i] = 1 (| 4 when bit 1 is set: the top plot may also reach the layer     \
      under) where bit 0 is set and z passes the top; 2 where the pixel underneath takes it instead: bit 0     \

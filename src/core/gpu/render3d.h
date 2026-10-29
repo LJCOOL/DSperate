@@ -153,6 +153,7 @@ public:
     // True when every alpha this polygon can emit is 0 or 31 (0-alpha lanes
     // never reach resolve), so translucent handling compiles out.
     bool opaque;
+    bool fused_opaque;   // untextured, non-toon opaque shade built directly in resolve
     // Edges all fill under AA, edge marking, blended translucency or wireframe; fixed per polygon.
     bool always_fill;
     bool attrs_constant, rgb_constant;   // uniform across the polygon; checked once
@@ -311,7 +312,7 @@ private:
   static u32 fac_bound(s32 xdiff, s32 wl, s32 wr);
   // Whether the perspective factor was staged for the whole span (w-buffered depth only); span_attrs' fac_ready.
   bool span_stage(SpanBuf& sb, s32 xstart, s32 xend, s32 xa, s32 xb, s32 wl, s32 wr, s32 zl, s32 zr, bool wbuffer,
-                  const s32* al, const s32* ar, bool with_attrs, u32 off) const;
+                  const s32* al, const s32* ar, bool with_attrs, u32 off, bool profile_depth = false) const;
   void span_attrs(SpanBuf& sb, s32 xstart, s32 xend, s32 ca, s32 cb, s32 wl, s32 wr, const s32* al, const s32* ar, bool attrs_constant, bool rgb_constant, bool fac_ready) const;
   void setup_scanline_edges(Edge& e, s32 y) const;
   void setup_left_edge(Edge& e, s32 y) const;

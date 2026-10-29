@@ -570,6 +570,62 @@ static void test_depth_candidates() {
   }
 }
 
+// Fused depth generation must match the old two-pass pipeline, including
+// unaligned masks, partial vector tails, both layers and all depth modes.
+static void test_fused_depth() {
+  constexpr u32 UNDER = 272;
+  alignas(16) s32 za[272], zb[272];
+  alignas(16) u32 dz[UNDER * 2], da[UNDER * 2];
+  alignas(16) u8 pa[280], pb[280];
+  for (u32 it = 0; it < 2048; ++it) {
+    const u32 n = 1 + it % 256;
+    const s32 xdiff = 1 + rng() % 512;
+    const s32 xv = rng() % xdiff;
+    const u32 len = std::min(n, static_cast<u32>(xdiff - xv));
+    const s32 z0 = it % 11 == 0 ? 0 : it % 11 == 1 ? 0xFFFFFF : rng() & 0xFFFFFF;
+    const s32 z1 = it % 3 ? static_cast<s32>(rng() & 0xFFFFFF) : z0;
+    const s32 recip = (1 << 22) / xdiff;
+    const u32 offset = (it >> 4) & 3;
+    kern::ref::span_z_linear(z0, z1, xv, len, xdiff, recip, za);
+    for (u32 i = 0; i < UNDER * 2; ++i) {
+      dz[i] = rng() & 0xFFFFFF;
+      da[i] = (rng() & 0x0040001F);
+    }
+    if (it & 8) {
+      const s32 thresholds[] = {-0x201, -0x200, -0x100, -0xFF, -1, 0, 1, 0xFF, 0x100, 0x200, 0x201};
+      for (u32 layer = 0; layer < 2; ++layer)
+        for (u32 j = 0; j < len; ++j)
+          dz[layer * UNDER + offset + j] = static_cast<u32>(za[j] + thresholds[rng() % 11]);
+    }
+    std::memset(pa, 0xA5, sizeof pa); std::memset(pb, 0xA5, sizeof pb);
+    const u32 under = (it & 4) ? UNDER : 0;
+    const int mode = it & 3;
+    std::fill(zb, zb + 272, -123456);
+    const u32 expected = kern::ref::depth_candidates(mode, za, dz + offset, da + offset, len, pa + 1, under);
+    const u32 actual = N::span_depth_candidates(mode, z0, z1, xv, len, xdiff, recip, zb + offset, dz + offset, da + offset, pb + 1, under);
+    if (actual != expected) { std::fprintf(stderr, "FAIL fused depth range\n"); ++failures; }
+    CHECK_SAME("fused depth values", za, zb + offset, len * sizeof(s32));
+    CHECK_SAME("fused depth mask", pa + 1, pb + 1, len);
+    alignas(16) u32 fac[272];
+    for (u32 j = 0; j < 272; ++j) fac[j] = (it & 16) ? rng() : rng() % 257;
+    kern::ref::span_attr_persp(z0, z1, fac, len, za, ~0u);
+    if (it & 8) {
+      const s32 thresholds[] = {-0x201, -0x200, -0x100, -0xFF, -1, 0, 1, 0xFF, 0x100, 0x200, 0x201};
+      for (u32 layer = 0; layer < 2; ++layer)
+        for (u32 j = 0; j < len; ++j)
+          dz[layer * UNDER + offset + j] = static_cast<u32>(za[j]) + static_cast<u32>(thresholds[rng() % 11]);
+    }
+    const u32 wp = kern::ref::depth_candidates(mode, za, dz + offset, da + offset, len, pa + 1, under);
+    const u32 wf = N::span_w_depth_candidates(mode, z0, z1, fac, len, ~0u, zb + offset, dz + offset, da + offset, pb + 1, under);
+    if (wp != wf) ++failures;
+    CHECK_SAME("fused W depth", za, zb + offset, len * sizeof(s32));
+    CHECK_SAME("fused W mask", pa + 1, pb + 1, len);
+
+    if ((offset && zb[offset - 1] != -123456) || zb[offset + ((len + 3) & ~3u)] != -123456) ++failures;
+    if (pb[0] != 0xA5 || pb[1 + ((len + 3) & ~3u)] != 0xA5) { ++failures; }
+  }
+}
+
 // Constant depth fill and the clear-image row: neon against ref, and ref
 // against the per-pixel formulas the renderer used to apply itself.
 static void test_span_z_const() {
@@ -612,6 +668,7 @@ static void test_clear_image_run() {
 }
 
 int main() {
+  test_fused_depth();
   test_depth_candidates();
   test_span_z_const();
   test_clear_image_run();

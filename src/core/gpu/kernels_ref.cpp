@@ -543,6 +543,18 @@ u32 depth_candidates(int mode, const s32* z, const u32* dstz, const u32* dstattr
   return first < n ? (first << 16) | (last + 1) : 0;
 }
 
+u32 span_depth_candidates(int mode, s32 z0, s32 z1, s32 xv0, u32 n, s32 xdiff, s32 xrecip, s32* z,
+                          const u32* dstz, const u32* dstattr, u8* pass, u32 under_off) {
+  span_z_linear(z0, z1, xv0, n, xdiff, xrecip, z);
+  return depth_candidates(mode, z, dstz, dstattr, n, pass, under_off);
+}
+
+u32 span_w_depth_candidates(int mode, s32 z0, s32 z1, const u32* fac, u32 n, u32 fmax, s32* z,
+                            const u32* dstz, const u32* dstattr, u8* pass, u32 under_off) {
+  span_attr_persp(z0, z1, fac, n, z, fmax);
+  return depth_candidates(mode, z, dstz, dstattr, n, pass, under_off);
+}
+
 u32 depth_candidates_shadow(int mode, const s32* z, const u32* dstz, const u32* dstattr, const u8* stencil, u32 n, u8* pass, u32 under_off) {
   u32 first = n, last = 0;
   auto test = [mode](s32 zi, u32 dz, u32 da) {

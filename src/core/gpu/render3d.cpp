@@ -774,7 +774,7 @@ u32 Renderer3D::fac_bound(s32 xdiff, s32 wl, s32 wr) {
 }
 
 bool Renderer3D::span_stage(SpanBuf& sb, s32 xstart, s32 xend, s32 xa, s32 xb, s32 wl, s32 wr, s32 zl, s32 zr, bool wbuffer,
-                            const s32* al, const s32* ar, bool with_attrs, u32 off) const {
+                            const s32* al, const s32* ar, bool with_attrs, u32 off, bool profile_depth) const {
   // x0 is the screen x mapping to buffer index 0; offset by `off` for a
   // span staged at a batch offset.
   sb.x0 = xa - static_cast<s32>(off);
@@ -790,7 +790,14 @@ bool Renderer3D::span_stage(SpanBuf& sb, s32 xstart, s32 xend, s32 xa, s32 xb, s
   const bool linear = (wl == wr) && !(wl & 0x7F) && !(wr & 0x7F);
   const bool use_factor = xdiff != 0 && (!linear || (wbuffer && zl != zr));
 #endif
-  if (use_factor) kern::active::span_factor(xv0, n, xdiff, wl, wl, wr, sb.fac + off);
+  if (use_factor) {
+    prof::Scope factor_scope(prof::R3D_FACTOR, profile_depth);
+    if (profile_depth) {
+      prof::add_light(prof::C_FACTOR_DEPTH_PROBES, 1);
+      prof::add_light(prof::C_FACTOR_PIXELS, n);
+    }
+    kern::active::span_factor(xv0, n, xdiff, wl, wl, wr, sb.fac + off);
+  }
   if (xdiff == 0 || zl == zr) kern::active::span_z_const(zl, n, sb.z + off);
   else if (wbuffer) kern::active::span_attr_persp(zl, zr, sb.fac + off, n, sb.z + off, fac_bound(xdiff, wl, wr));
   else kern::active::span_z_linear(zl, zr, xv0, n, xdiff, (1 << 22) / xdiff, sb.z + off);
@@ -845,6 +852,7 @@ template <typename Fn>
 // The five attributes for screen pixels [ca, cb) of the span (a sub-range of
 // the staged span, normally the depth pre-pass's candidate range).
 void Renderer3D::span_attrs(SpanBuf& sb, s32 xstart, s32 xend, s32 ca, s32 cb, s32 wl, s32 wr, const s32* al, const s32* ar, bool attrs_constant, bool rgb_constant, bool fac_ready) const {
+  DS_PROF(R3D_ATTRS);
   const u32 off = static_cast<u32>(ca - sb.x0), n = static_cast<u32>(cb - ca);
   const s32 xdiff = (xend + 1) - xstart;
   const s32 xv0 = ca - xstart;
@@ -858,7 +866,17 @@ void Renderer3D::span_attrs(SpanBuf& sb, s32 xstart, s32 xend, s32 ca, s32 cb, s
   const bool linear = (wl == wr) && !(wl & 0x7F) && !(wr & 0x7F);
   if (xdiff != 0 && !linear) {
 #if defined(__arm__)
-    if (!fac_ready) kern::active::span_factor(xv0, n, xdiff, wl, wl, wr, sb.fac + off);
+    if (!fac_ready) {
+      DS_PROF(R3D_FACTOR);
+      prof::add_light(prof::C_FACTOR_ATTR_PROBES, 1);
+      prof::add_light(prof::C_FACTOR_PIXELS, n);
+      kern::active::span_factor(xv0, n, xdiff, wl, wl, wr, sb.fac + off);
+      if (prof::enabled) {
+        u32 hidden = 0;
+        for (u32 i = 0; i < n; ++i) hidden += sb.pass[off + i] == 0;
+        prof::add_light(prof::C_FACTOR_HIDDEN, hidden);
+      }
+    }
 #else
     (void)fac_ready;   // span_stage staged it (ARMv7 alone defers it to here)
 #endif
@@ -894,6 +912,7 @@ void Renderer3D::span_attrs(SpanBuf& sb, s32 xstart, s32 xend, s32 ca, s32 cb, s
 }
 
 void Renderer3D::render_shadow_mask_line(Edge& e, s32 y) {
+  DS_PROF(R3D_SHADOW);
   const Polygon& p = *e.poly;
   u32 polyalpha = (p.attr >> 16) & 0x1F;
   const bool wireframe = polyalpha == 0;
@@ -1128,6 +1147,13 @@ void Renderer3D::setup_shade(Shade& sh, const Polygon& p) {
   // only 0-or-31); alpha-0 lanes never reach the resolve (span_shade narrows
   // the pass plane), so the opaque resolve skips alpha logic entirely.
   sh.opaque = sh.polyalpha == 31 && (!sh.textured || (sh.blendmode & 1) || (sh.fmt != 1 && sh.fmt != 6));
+  // Decide once per polygon. The reference path remains available for A/B tests.
+  static const bool fused_enabled = [] {
+    const char* value = std::getenv("DS_R3D_FUSED");
+    return !(value && value[0] == '0' && value[1] == '\0');
+  }();
+  sh.fused_opaque = fused_enabled && sh.vec && sh.opaque && !sh.textured &&
+      !sh.shadow && sh.blendmode != 2 && !(sh.dispcnt & (1u << 4));
   sh.mode = pick_depth_mode(p);
   sh.resolve = select_resolve(sh);
 }
@@ -1325,6 +1351,7 @@ inline void Renderer3D::texture_gather4(const Shade& sh, const s16* sa, const s1
 
 // One call per span; resolve loop then loads texels from the span buffer.
 void Renderer3D::span_texels(const Shade& sh, SpanBuf& sb, s32 ca, s32 cb) const {
+  DS_PROF(R3D_TEXELS);
   const u32 off = static_cast<u32>(ca - sb.x0);
   // Two roundings, deliberately different: the gather (real per-texel work)
   // rounds to 4 to avoid fetching unread texels on typically-short spans;
@@ -1384,6 +1411,7 @@ void Renderer3D::span_texels(const Shade& sh, SpanBuf& sb, s32 ca, s32 cb) const
 // Vector path only (flush_batch, under sh.vec); other resolves test alpha themselves.
 template <bool textured>
 void Renderer3D::span_shade(const Shade& sh, SpanBuf& sb, s32 ca, s32 cb) const {
+  DS_PROF(R3D_SHADE);
   const u32 off = static_cast<u32>(ca - sb.x0);
   const u32 n = (static_cast<u32>(cb - ca) + 15) & ~15u;
   const u8* ra = sb.vr + off; const u8* ga = sb.vg + off; const u8* ba = sb.vb + off;
@@ -1589,6 +1617,44 @@ template <int mode, bool textured, bool aa, bool opq>
     u64 p8; std::memcpy(&p8, sb.pass + i, 8);
     if (rem < 8) p8 &= (1ull << (8 * rem)) - 1;    // lanes past the end
     if (!(p8 & 0x0303030303030303ull)) return;
+    // Build records in registers instead of writing sb.col in a separate
+    // shading pass. Eight-byte loads fit SpanBuf's slack; tail masks below
+    // exclude lanes beyond the span. Each RGB plane is loaded once per group.
+    uint32x4_t fused_colour[2];
+    if constexpr (opq && !aa && !textured) {
+      if (sh.fused_opaque) {
+        const uint8x8x2_t rg = vzip_u8(vld1_u8(sb.vr + i), vld1_u8(sb.vg + i));
+        const uint8x8x2_t ba = vzip_u8(vld1_u8(sb.vb + i), vdup_n_u8(31));
+        for (u32 k = 0; k < NH; ++k) {
+          const uint16x4x2_t records = vzip_u16(vreinterpret_u16_u8(rg.val[k]), vreinterpret_u16_u8(ba.val[k]));
+          fused_colour[k] = vreinterpretq_u32_u16(vcombine_u16(records.val[0], records.val[1]));
+        }
+      }
+    }
+    auto colour4 = [&](u32 k) __attribute__((always_inline)) -> uint32x4_t {
+      if constexpr (opq && !aa && !textured) {
+        if (sh.fused_opaque) return fused_colour[k];
+      }
+      return vld1q_u32(sb.col + i + k * 4);
+    };
+    // Fully visible opaque groups need no destination reads or masked merges.
+    // AA can push the previous pixel into the under layer, so keep its path.
+    if constexpr (opq && !aa) {
+      constexpr u64 all_pass = NH == 2 ? 0x0101010101010101ull : 0x0000000001010101ull;
+      constexpr u64 pass_mask = NH == 2 ? ~0ull : 0x00000000FFFFFFFFull;
+      if (rem >= static_cast<s32>(NH * 4) && (p8 & pass_mask) == all_pass) {
+        const u32 addr = row0 + static_cast<u32>(x);
+        const uint32x4_t attr = vdupq_n_u32(attr_base);
+        for (u32 k = 0; k < NH; ++k) {
+          vst1q_s32(reinterpret_cast<s32*>(&depth_[addr + k * 4]), vld1q_s32(sb.z + i + k * 4));
+          vst1q_u32(&color_[addr + k * 4], colour4(k));
+          vst1q_u32(&attr_[addr + k * 4], attr);
+        }
+        resolved_px += NH * 4;
+        if (pe) rk_census(all_pass, p8);
+        return;
+      }
+    }
     const uint16x8_t p16 = vmovl_u8(vld1_u8(sb.pass + i));
     uint32x4_t pv[2] = {vmovl_u16(vget_low_u16(p16)), compat::movl_high_u16(p16)};
     if (rem < 8) {
@@ -1610,7 +1676,7 @@ template <int mode, bool textured, bool aa, bool opq>
       uint32x4_t colour[2], mo[2] = {v0, v0}, mo1[2] = {v0, v0}, mt1[2] = {v0, v0}, mo2[2] = {v0, v0}, mt2[2] = {v0, v0}, dstattr[2], mb[2] = {v0, v0}, kv[2] = {v0, v0};
       resolved_px += NH * 4;
       for (u32 k = 0; k < NH; ++k) {
-        colour[k] = vld1q_u32(sb.col + i + k * 4);
+        colour[k] = colour4(k);
         dstattr[k] = vld1q_u32(&attr_[addr + k * 4]);
         if constexpr (opq) {
           // Shade::opaque: alpha test, opaque/translucent split, underneath
@@ -1774,6 +1840,7 @@ template <int mode, bool textured, bool aa, bool opq>
 
 #if DSPERATE_NEON && defined(__arm__)
 void Renderer3D::precompute_lines(Edge& e, s32 y0, s32 y1) {
+  DS_PROF(R3D_EDGES);
   const Polygon& p = *e.poly;
   const Shade& sh = e.sh;
   const bool always_fill = sh.always_fill;
@@ -1870,6 +1937,7 @@ void Renderer3D::precompute_lines(Edge& e, s32 y0, s32 y1) {
 #else
 // The AArch64 and portable body.
 void Renderer3D::precompute_lines(Edge& e, s32 y0, s32 y1) {
+  DS_PROF(R3D_EDGES);
   const Polygon& p = *e.poly;
   const Shade& sh = e.sh;
   const bool always_fill = sh.always_fill;
@@ -1959,6 +2027,7 @@ void Renderer3D::precompute_lines(Edge& e, s32 y0, s32 y1) {
 // depth_/attr_, attribute staging into the span buffer, and the batch job.
 // Pixel stages and the resolve wait for flush_batch.
 void Renderer3D::stage_line(Edge& e, s32 y, const LineSpan& ls) {
+  DS_PROF(R3D_DEPTH_ATTRS);
   const Polygon& p = *e.poly;
   const Shade& sh = e.sh;
   prev_shadow_mask_[static_cast<u32>((y + 1) & (RING - 1))] = false;
@@ -1993,22 +2062,52 @@ void Renderer3D::stage_line(Edge& e, s32 y, const LineSpan& ls) {
   constexpr bool fac_ready = true;
 #endif
   if (xb > xa) {
-#if defined(__arm__)
-    fac_ready = span_stage(sb, ls.xstart, ls.xend, xa, xb, ls.wl, ls.wr, ls.zl, ls.zr, p.wbuffer, nullptr, nullptr, false, off);
-#else
-    span_stage(sb, ls.xstart, ls.xend, xa, xb, ls.wl, ls.wr, ls.zl, ls.zr, p.wbuffer, nullptr, nullptr, false, off);
-#endif
+    bool generated_factor = false;
     const u32 row = row_of(y) + 1 + xa;
     const u32 under_off = (sh.dispcnt & (1u << 4)) ? RSIZE : 0;
     u32 r;
-    if (sh.shadow) {
-      // Shadow polygons test against whichever pixel their stencil names. The
-      // stencil row is stable from here to the flush: masks flush the batch
-      // before drawing, and the ring holds a whole chunk.
-      const u8* stencil = &stencil_[256 * static_cast<u32>((y + 1) & (RING - 1)) + static_cast<u32>(xa)];
-      r = kern::active::depth_candidates_shadow(mode, sb.z + off, &depth_[row], &attr_[row], stencil, static_cast<u32>(xb - xa), sb.pass + off, under_off);
-    } else {
-      r = kern::active::depth_candidates(mode, sb.z + off, &depth_[row], &attr_[row], static_cast<u32>(xb - xa), sb.pass + off, under_off);
+    const s32 xdiff = ls.xend + 1 - ls.xstart;
+#if DSPERATE_NEON && defined(__arm__)
+    if (!sh.shadow) {
+      DS_PROF(R3D_DEPTH_FUSED);
+      sb.x0 = xa - static_cast<s32>(off);
+      const s32 zr = xdiff == 0 ? ls.zl : ls.zr;
+      if (p.wbuffer && ls.zl != zr && xdiff != 0) {
+        {
+          DS_PROF(R3D_FACTOR);
+          prof::add_light(prof::C_FACTOR_FUSED_PROBES, 1);
+          prof::add_light(prof::C_FACTOR_PIXELS, static_cast<u32>(xb - xa));
+          kern::active::span_factor(xa - ls.xstart, static_cast<u32>(xb - xa), xdiff, ls.wl, ls.wl, ls.wr, sb.fac + off);
+        }
+        generated_factor = true;
+        r = kern::active::span_w_depth_candidates(mode, ls.zl, zr, sb.fac + off, static_cast<u32>(xb - xa),
+            fac_bound(xdiff, ls.wl, ls.wr), sb.z + off, &depth_[row], &attr_[row], sb.pass + off, under_off);
+      } else {
+      r = kern::active::span_depth_candidates(mode, ls.zl, zr, xa - ls.xstart, static_cast<u32>(xb - xa),
+          xdiff, xdiff ? (1 << 22) / xdiff : 0, sb.z + off, &depth_[row], &attr_[row], sb.pass + off, under_off);
+      }
+    } else
+#endif
+    {
+      {
+        DS_PROF(R3D_DEPTH_GEN);
+        generated_factor = span_stage(sb, ls.xstart, ls.xend, xa, xb, ls.wl, ls.wr, ls.zl, ls.zr, p.wbuffer, nullptr, nullptr, false, off, true);
+      }
+      DS_PROF(R3D_DEPTH_TEST);
+      if (sh.shadow) {
+        const u8* stencil = &stencil_[256 * static_cast<u32>((y + 1) & (RING - 1)) + static_cast<u32>(xa)];
+        r = kern::active::depth_candidates_shadow(mode, sb.z + off, &depth_[row], &attr_[row], stencil, static_cast<u32>(xb - xa), sb.pass + off, under_off);
+      } else {
+        r = kern::active::depth_candidates(mode, sb.z + off, &depth_[row], &attr_[row], static_cast<u32>(xb - xa), sb.pass + off, under_off);
+      }
+    }
+#if defined(__arm__)
+    fac_ready = generated_factor;
+#endif
+    if (prof::enabled && generated_factor) {
+      u32 hidden = 0;
+      for (s32 i = 0; i < xb - xa; ++i) hidden += sb.pass[off + static_cast<u32>(i)] == 0;
+      prof::add_light(prof::C_FACTOR_HIDDEN, hidden);
     }
     if (r) { ca = xa + static_cast<s32>(r >> 16); cb = xa + static_cast<s32>(r & 0xFFFF); }
   }
@@ -2131,6 +2230,7 @@ void Renderer3D::flush_batch(const Shade& sh) {
     // all three planes take vr, toon colour added to the result (clamped at 63, below).
     const bool toonmode = sh.blendmode == 2;
     if (toonmode) {
+      DS_PROF(R3D_SHADE);
       if (!sh.highlight) {
         const uint8x16x2_t tr = {vld1q_u8(toon6_[0]), vld1q_u8(toon6_[0] + 16)};
         const uint8x16x2_t tg = {vld1q_u8(toon6_[1]), vld1q_u8(toon6_[1] + 16)};
@@ -2146,8 +2246,10 @@ void Renderer3D::flush_batch(const Shade& sh) {
       }
     }
     if (sh.textured) { span_texels(sh, sb, 0, static_cast<s32>(batch_px_)); span_shade<true>(sh, sb, 0, static_cast<s32>(batch_px_)); }
-    else span_shade<false>(sh, sb, 0, static_cast<s32>(batch_px_));
+    else if (!sh.fused_opaque) span_shade<false>(sh, sb, 0, static_cast<s32>(batch_px_));
+    else prof::add_light(prof::C_SHADE_FUSED_PX, batch_px_);
     if (toonmode && sh.highlight) {
+      DS_PROF(R3D_SHADE);
       // vr still holds the vertex red (span_shade only reads the planes).
       const uint8x16x2_t tr = {vld1q_u8(toon6_[0]), vld1q_u8(toon6_[0] + 16)};
       const uint8x16x2_t tg = {vld1q_u8(toon6_[1]), vld1q_u8(toon6_[1] + 16)};
@@ -2165,7 +2267,14 @@ void Renderer3D::flush_batch(const Shade& sh) {
     }
   }
 #endif
-  (this->*sh.resolve)(sh, jobs_.data(), njobs_);
+  {
+#if DSPERATE_NEON
+    prof::Scope resolve_scope(sh.vec ? prof::R3D_RESOLVE : prof::R3D_SCALAR);
+#else
+    DS_PROF(R3D_SCALAR);
+#endif
+    (this->*sh.resolve)(sh, jobs_.data(), njobs_);
+  }
   njobs_ = 0; batch_px_ = 0;
 }
 
@@ -2875,9 +2984,10 @@ void Renderer3D::render(const Gpu3D& gx) {
 // How many bins to cut the frame into for `workers` threads.
 // More bins than workers lets a heavy strip be absorbed by threads that
 // finish early, but every boundary duplicates two scanlines (final_pass reads
-// one line above/below) and re-runs seed_active. 8, or one per worker if more.
+// one line above/below) and re-runs seed_active. Default 8; DS_R3D_BINS
+// allows device experiments while retaining at least one bin per worker.
 u32 Renderer3D::bin_count(u32 workers) {
-  u32 n = 8;
+  u32 n = worker_config().r3d_bins.value;
   if (n < workers) n = workers;
   if (n > MAX_BINS) n = MAX_BINS;
   return n;

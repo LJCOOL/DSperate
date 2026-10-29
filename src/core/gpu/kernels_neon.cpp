@@ -8,6 +8,7 @@
 // lane masks where they gate colour lanes.
 #include "core/gpu/kernels.h"
 #include "core/div64.h"
+#include "core/profile.h"
 
 #if DSPERATE_NEON
 #include <arm_neon.h>
@@ -1012,6 +1013,7 @@ void span_factor(s32 xv0, u32 n, s32 xdiff, s32 w0n, s32 w0d, s32 w1d, u32* fac)
     }
   }
   if (compat::maxv_u32(bad) == 0) return;
+  prof::add_light(prof::C_FACTOR_FALLBACK, 1);
   // Anything the fast path could not prove exact: redo the span by division.
   num = vshlq_n_u32(vreinterpretq_u32_s32(vmulq_s32(x0, vdupq_n_s32(w0n))), 8);
   den = vreinterpretq_u32_s32(vaddq_s32(vmulq_s32(x0, vdupq_n_s32(w0d)),
@@ -1385,8 +1387,9 @@ void clear_image_run(const u16* col, const u16* dep, u32 n, u32 polyid, u32* col
 // edge flags and the lower pixel passes the same test, so a span occluded by
 // both layers costs its depth stage alone (the resolve re-tests the lower
 // pixel; this only narrows what reaches it).
-template <int mode, bool under>
-static u32 depth_candidates_m(const s32* z, const u32* dstz, const u32* dstattr, u32 n, u8* pass, u32 under_off) {
+template <int mode, bool under, typename Generate>
+static u32 depth_candidates_generated(const s32* z, const u32* dstz, const u32* dstattr, u32 n, u8* pass, u32 under_off, Generate generate) {
+  (void)z;
   const uint32x4_t one = vdupq_n_u32(1), two = vdupq_n_u32(2);
   uint32x4_t any = vdupq_n_u32(0);
   auto test = [](int32x4_t zv, int32x4_t d, uint32x4_t a) -> uint32x4_t {
@@ -1398,7 +1401,7 @@ static u32 depth_candidates_m(const s32* z, const u32* dstz, const u32* dstattr,
     else { (void)a; return vcleq_u32(vreinterpretq_u32_s32(vaddq_s32(vsubq_s32(d, zv), vdupq_n_s32(0xFF))), vdupq_n_u32(0x1FE)); }
   };
   for (u32 i = 0; i < n; i += 4) {
-    const int32x4_t zv = vld1q_s32(z + i), d = vreinterpretq_s32_u32(vld1q_u32(dstz + i));
+    const int32x4_t zv = generate(i), d = vreinterpretq_s32_u32(vld1q_u32(dstz + i));
     const uint32x4_t a = vld1q_u32(dstattr + i);
     const uint32x4_t ok = test(zv, d, a);
     uint32x4_t v;
@@ -1426,6 +1429,73 @@ static u32 depth_candidates_m(const s32* z, const u32* dstz, const u32* dstattr,
   u32 last = n; while (last && !pass[last - 1]) --last;
   if (!last) return 0;   // the only hits were in the rounded-up tail
   return (first << 16) | last;
+}
+
+template <int mode, bool under>
+static u32 depth_candidates_m(const s32* z, const u32* dstz, const u32* dstattr, u32 n, u8* pass, u32 under_off) {
+  return depth_candidates_generated<mode, under>(z, dstz, dstattr, n, pass, under_off,
+                                                [z](u32 i) { return vld1q_s32(z + i); });
+}
+
+template <typename Generate>
+static u32 dispatch_depth_generated(int mode, s32* z, const u32* dstz, const u32* dstattr, u32 n, u8* pass, u32 under_off, Generate generate) {
+#define DS_FUSED_MODE(m) case m: return under_off ? depth_candidates_generated<m, true>(z, dstz, dstattr, n, pass, under_off, generate) : depth_candidates_generated<m, false>(z, dstz, dstattr, n, pass, 0, generate)
+  switch (mode) {
+    DS_FUSED_MODE(0);
+    DS_FUSED_MODE(1);
+    DS_FUSED_MODE(2);
+    default: return under_off ? depth_candidates_generated<3, true>(z, dstz, dstattr, n, pass, under_off, generate) : depth_candidates_generated<3, false>(z, dstz, dstattr, n, pass, 0, generate);
+  }
+#undef DS_FUSED_MODE
+}
+
+u32 span_depth_candidates(int mode, s32 z0, s32 z1, s32 xv0, u32 n, s32 xdiff, s32 xrecip, s32* z,
+                          const u32* dstz, const u32* dstattr, u8* pass, u32 under_off) {
+  if (z0 == z1) {
+    const int32x4_t value = vdupq_n_s32(z0);
+    return dispatch_depth_generated(mode, z, dstz, dstattr, n, pass, under_off,
+      [z, value](u32 i) { vst1q_s32(z + i, value); return value; });
+  }
+  const bool up = z0 < z1;
+  const int32x4_t base = vdupq_n_s32(up ? z0 : z1);
+  const uint32x4_t disp = vdupq_n_u32(static_cast<u32>((up ? z1 - z0 : z0 - z1) >> 9));
+  const uint32x4_t recip = vdupq_n_u32(static_cast<u32>(xrecip));
+  // Match span_z_linear's integer operations and rounding exactly. Keep the
+  // generated vector live for the test, while storing it for later resolve.
+  auto generate = [=](u32 i) {
+    const s32 factor0 = up ? xv0 + static_cast<s32>(i) : xdiff - xv0 - static_cast<s32>(i);
+    const int32x4_t factors = up ? vaddq_s32(vdupq_n_s32(factor0), kLane) : vsubq_s32(vdupq_n_s32(factor0), kLane);
+    const uint32x4_t df = vmulq_u32(disp, vreinterpretq_u32_s32(factors));
+    const uint64x2_t lo = vshrq_n_u64(vmull_u32(vget_low_u32(df), vget_low_u32(recip)), 13);
+    const uint64x2_t hi = vshrq_n_u64(compat::mull_high_u32(df, recip), 13);
+    const int32x4_t value = vaddq_s32(base, vreinterpretq_s32_u32(vcombine_u32(vmovn_u64(lo), vmovn_u64(hi))));
+    vst1q_s32(z + i, value);
+    return value;
+  };
+  return dispatch_depth_generated(mode, z, dstz, dstattr, n, pass, under_off, generate);
+}
+
+u32 span_w_depth_candidates(int mode, s32 z0, s32 z1, const u32* fac, u32 n, u32 fmax, s32* z,
+                            const u32* dstz, const u32* dstattr, u8* pass, u32 under_off) {
+  if (z0 == z1) return span_depth_candidates(mode, z0, z1, 0, n, 0, 0, z, dstz, dstattr, pass, under_off);
+  const bool up = z0 < z1;
+  const u32 dd = static_cast<u32>(up ? z1 - z0 : z0 - z1);
+#if defined(__arm__)
+  const bool narrow = narrow_ok(fac_bound_of(fac, n, fmax, dd), dd);
+#else
+  const bool narrow = false;
+  (void)fmax;
+#endif
+  const int32x4_t base = vdupq_n_s32(up ? z0 : z1);
+  const uint32x4_t d = vdupq_n_u32(dd), k256 = vdupq_n_u32(256);
+  auto generate = [=](u32 i) {
+    uint32x4_t f = vld1q_u32(fac + i);
+    if (!up) f = vsubq_u32(k256, f);
+    const int32x4_t value = mul8_add(base, d, f, narrow);
+    vst1q_s32(z + i, value);
+    return value;
+  };
+  return dispatch_depth_generated(mode, z, dstz, dstattr, n, pass, under_off, generate);
 }
 
 // Shadow polygons: the stencil picks the layer per pixel (kernels.h).

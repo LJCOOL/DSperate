@@ -11,6 +11,10 @@ namespace ds { struct CpuContext; }
 
 namespace ds::mem {
 
+// Frees a timing table: mapped ones by munmap, heap ones by delete[].
+struct TableFree { size_t mapped_bytes = 0; void operator()(u8* p) const; };
+using TableBuf = std::unique_ptr<u8[], TableFree>;
+
 enum Region : u8 {
   REGION_NONE = 0, REGION_BIOS, REGION_MAIN_RAM, REGION_WRAM, REGION_IO, REGION_PALETTE,
   REGION_VRAM, REGION_OAM, REGION_GBA_ROM, REGION_GBA_RAM, REGION_WIFI0, REGION_WIFI1,
@@ -98,7 +102,7 @@ public:
   }
 
   // PU map for the ARM9: per 4 KB, bit 4 = data cacheable, bit 6 = code cacheable.
-  std::unique_ptr<u8[]> pu_map;
+  TableBuf pu_map;
 
   // PU state pu_map was last built from (cp15_update_pu_map), so a PU write
   // re-derives only the changed regions' pages. Invalid after reset().
@@ -119,14 +123,14 @@ public:
   }
 
 private:
-  std::unique_ptr<u8[]> retime_flags_;   // 0x100000, RETIME_* bits
+  TableBuf retime_flags_;   // 0x100000, RETIME_* bits
   std::vector<u32> retime_list_;         // pages with a non-zero flag (the first RETIME_LIST_MAX)
   bool retime_overflow_ = false;
   static constexpr size_t RETIME_LIST_MAX = 1u << 16;
-  std::unique_ptr<u8[]> bus9_;     // 0x40000 * 8
+  TableBuf bus9_;     // 0x40000 * 8
   std::unique_ptr<u8[]> regions9_; // 0x40000
   // [0, BUS7_BYTES) the raw ARM7 bus table, then the precomputed cost table.
-  std::unique_ptr<u8[]> tim7_;
+  TableBuf tim7_;
   u8* bus7() const { return tim7_.get(); }
   u8* cost7_rw() const { return tim7_.get() + COST7_OFFSET; }
   void build_cost7();                                  // full: rescan nc values, then all pages
@@ -134,7 +138,7 @@ private:
   u32  nc7_values_[NC7_SLOTS] = {};
   bool cost7_ready_ = false;   // set_region7 keeps the table current once this is true
   std::unique_ptr<u8[]> regions7_; // 0x20000
-  std::unique_ptr<u8[]> cpu9_;     // [0, CPU9_BYTES) 8 bytes per page, then the refill table
+  TableBuf cpu9_;     // [0, CPU9_BYTES) 8 bytes per page, then the refill table
   u8* refill9_rw() const { return cpu9_.get() + REFILL9_OFFSET; }
   void build_refill9(u32 first_page, u32 last_page);   // [first, last), clamped
 };

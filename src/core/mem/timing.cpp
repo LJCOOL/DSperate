@@ -8,14 +8,73 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+#include <utility>
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace ds::mem {
 
 constexpr u32 CACHE_CODE = 3, CACHE_DATA = 3;   // cycles for a cached fetch/access (line fill approximation)
 
+void TableFree::operator()(u8* p) const {
+#if defined(__linux__)
+  if (mapped_bytes) { munmap(p, mapped_bytes); return; }
+#endif
+  delete[] p;
+}
+
+namespace {
+
+using Span = std::pair<size_t, size_t>;   // byte range [first, second) of identical entries
+
+// Guest pages 0x10000000-0xFFFEFFFF hold nothing, so their table entries are identical.
+constexpr u32 EMPTY_LO = 0x10000000u, EMPTY_HI = 0xFFFF0000u;
+constexpr Span empty_span(u32 shift, size_t stride, size_t base = 0) {
+  return {base + (EMPTY_LO >> shift) * stride, base + (EMPTY_HI >> shift) * stride};
+}
+
+// Shares one physical window across each span, so tables for empty address space cost almost nothing.
+TableBuf alloc_table(size_t bytes, std::initializer_list<Span> spans) {
+#if defined(__linux__) && defined(SYS_memfd_create)
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  const size_t window = page * 16;
+  const size_t len = (bytes + page - 1) & ~(page - 1);
+  const int fd = static_cast<int>(syscall(SYS_memfd_create, "dsperate-timing", 1u /* MFD_CLOEXEC */));
+  if (fd >= 0) {
+    void* base = MAP_FAILED;
+    if (ftruncate(fd, static_cast<off_t>(len)) == 0)
+      base = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (base != MAP_FAILED) {
+      u8* const b = static_cast<u8*>(base);
+      for (const Span& s : spans) {
+        const size_t lo = (s.first + page - 1) & ~(page - 1), hi = s.second & ~(page - 1);
+        for (size_t off = lo + window; off + window <= hi; off += window)
+          mmap(b + off, window, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, static_cast<off_t>(lo));
+      }
+      close(fd);
+      return TableBuf(b, TableFree{len});
+    }
+    close(fd);
+  }
+#endif
+  (void)spans;
+  return TableBuf(new u8[bytes]);
+}
+
+} // namespace
+
 Timing::Timing()
-    : pu_map(new u8[0x100000]), retime_flags_(new u8[0x100000]), bus9_(new u8[0x40000 * 8]), regions9_(new u8[0x40000]),
-      tim7_(new u8[COST7_OFFSET + COST7_BYTES]), regions7_(new u8[0x20000]), cpu9_(new u8[CPU9_BYTES + REFILL9_BYTES]) {
+    : pu_map(alloc_table(0x100000, {empty_span(12, 1)})),
+      retime_flags_(alloc_table(0x100000, {empty_span(12, 1)})),
+      bus9_(alloc_table(0x40000 * 8, {empty_span(14, 8)})), regions9_(new u8[0x40000]),
+      tim7_(alloc_table(COST7_OFFSET + COST7_BYTES, {empty_span(15, 4), empty_span(15, COST7_STRIDE, COST7_OFFSET)})),
+      regions7_(new u8[0x20000]),
+      cpu9_(alloc_table(CPU9_BYTES + REFILL9_BYTES, {empty_span(12, 8), empty_span(12, 4, REFILL9_OFFSET)})) {
   std::memset(retime_flags_.get(), 0, 0x100000);
   reset();
 }

@@ -19,7 +19,8 @@ namespace ds::gpu {
 // DS_TEXCACHE_VERIFY=1 compares anyway and aborts if the gate was wrong.
 class TextureCache {
 public:
-  static constexpr size_t BUDGET_BYTES = 24u << 20;
+  // 32-bit handhelds have under 100 MiB free; a frame rarely needs more than a few MiB decoded.
+  static constexpr size_t BUDGET_BYTES = sizeof(void*) >= 8 ? (24u << 20) : (8u << 20);
   TextureCache();
   ~TextureCache();
 

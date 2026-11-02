@@ -743,7 +743,9 @@ bool attach(NDS& nds, bool arm9, bool arm7) {
     r.stubs_fast = g_fast_timing;
   }
   if (!r.arena) {
-    void* p = mmap(nullptr, ARENA_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    // Commit lazily: heuristic overcommit refuses a 32 MiB up-front reservation on low-memory devices.
+    void* p = mmap(nullptr, ARENA_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC,
+        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) { std::fprintf(stderr, "jit: cannot map code arena\n"); return false; }
     r.arena = static_cast<u8*>(p);
     r.cap = ARENA_BYTES;
@@ -816,6 +818,15 @@ void detach(NDS& nds) {
     (c == 0 ? nds.run_arm9 : nds.run_arm7) = &interp::run;
     jc.ctx = nullptr;
   }
+  Runtime& r = g_rt;
+  if (!r.arena || r.cpus[0].ctx || r.cpus[1].ctx) return;
+  // Mapping fresh pages over translated code frees it; some vendor kernels lack madvise.
+  reset_arena();
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  const size_t keep = (r.stubs_end + page - 1) & ~(page - 1);
+  if (keep < r.cap)
+    mmap(r.arena + keep, r.cap - keep, PROT_READ | PROT_WRITE | PROT_EXEC,
+        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
 }
 
 void flush(CpuContext& cpu) { if (cpu.jit) invalidate_cpu(*static_cast<JitCpu*>(cpu.jit)); }

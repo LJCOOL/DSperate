@@ -2061,6 +2061,7 @@ void Renderer3D::stage_line(Edge& e, s32 y, const LineSpan& ls) {
 #else
   constexpr bool fac_ready = true;
 #endif
+  s32 ca0 = xa, cb0 = xb;   // the range the depth stage computed
   if (xb > xa) {
     bool generated_factor = false;
     const u32 row = row_of(y) + 1 + xa;
@@ -2072,20 +2073,37 @@ void Renderer3D::stage_line(Edge& e, s32 y, const LineSpan& ls) {
       DS_PROF(R3D_DEPTH_FUSED);
       sb.x0 = xa - static_cast<s32>(off);
       const s32 zr = xdiff == 0 ? ls.zl : ls.zr;
-      if (p.wbuffer && ls.zl != zr && xdiff != 0) {
+      // Every z on the span is at least the nearer endpoint, so pixels already
+      // nearer than that fail either depth test; trim them off both ends.
+      s32 ta = xa, tb = xb;
+      if (mode <= 1) {
+        const s32 zmin = std::min(ls.zl, zr);
+        const s32* const dz = reinterpret_cast<const s32*>(&depth_[row - static_cast<u32>(xa)]);
+        const s32* const uz = reinterpret_cast<const s32*>(&depth_[row - static_cast<u32>(xa) + under_off]);
+        auto hidden = [&](s32 x) { return dz[x] < zmin && (!under_off || uz[x] < zmin); };
+        while (ta < tb && hidden(ta)) ++ta;
+        while (tb > ta && hidden(tb - 1)) --tb;
+      }
+      const u32 d = static_cast<u32>(ta - xa), n = static_cast<u32>(tb - ta);
+      ca0 = ta; cb0 = tb;
+      if (n == 0) {
+        r = 0;
+      } else if (p.wbuffer && ls.zl != zr && xdiff != 0) {
         {
           DS_PROF(R3D_FACTOR);
           prof::add_light(prof::C_FACTOR_FUSED_PROBES, 1);
-          prof::add_light(prof::C_FACTOR_PIXELS, static_cast<u32>(xb - xa));
-          kern::active::span_factor(xa - ls.xstart, static_cast<u32>(xb - xa), xdiff, ls.wl, ls.wl, ls.wr, sb.fac + off);
+          prof::add_light(prof::C_FACTOR_PIXELS, n);
+          kern::active::span_factor(ta - ls.xstart, n, xdiff, ls.wl, ls.wl, ls.wr, sb.fac + off + d);
         }
         generated_factor = true;
-        r = kern::active::span_w_depth_candidates(mode, ls.zl, zr, sb.fac + off, static_cast<u32>(xb - xa),
-            fac_bound(xdiff, ls.wl, ls.wr), sb.z + off, &depth_[row], &attr_[row], sb.pass + off, under_off);
+        r = kern::active::span_w_depth_candidates(mode, ls.zl, zr, sb.fac + off + d, n,
+            fac_bound(xdiff, ls.wl, ls.wr), sb.z + off + d, &depth_[row + d], &attr_[row + d], sb.pass + off + d, under_off);
       } else {
-      r = kern::active::span_depth_candidates(mode, ls.zl, zr, xa - ls.xstart, static_cast<u32>(xb - xa),
-          xdiff, xdiff ? (1 << 22) / xdiff : 0, sb.z + off, &depth_[row], &attr_[row], sb.pass + off, under_off);
+      r = kern::active::span_depth_candidates(mode, ls.zl, zr, ta - ls.xstart, n,
+          xdiff, xdiff ? (1 << 22) / xdiff : 0, sb.z + off + d, &depth_[row + d], &attr_[row + d], sb.pass + off + d, under_off);
       }
+      if (r) r += (d << 16) + d;
+      prof::add_light(prof::C_DEPTH_TRIMMED, static_cast<u32>(xb - xa) - n);
     } else
 #endif
     {
@@ -2106,7 +2124,7 @@ void Renderer3D::stage_line(Edge& e, s32 y, const LineSpan& ls) {
 #endif
     if (prof::enabled && generated_factor) {
       u32 hidden = 0;
-      for (s32 i = 0; i < xb - xa; ++i) hidden += sb.pass[off + static_cast<u32>(i)] == 0;
+      for (s32 i = ca0; i < cb0; ++i) hidden += sb.pass[off + static_cast<u32>(i - xa)] == 0;
       prof::add_light(prof::C_FACTOR_HIDDEN, hidden);
     }
     if (r) { ca = xa + static_cast<s32>(r >> 16); cb = xa + static_cast<s32>(r & 0xFFFF); }

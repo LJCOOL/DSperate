@@ -56,6 +56,9 @@ void ProfileSession::resume() noexcept {
 void ProfileSession::frameStart() noexcept {
   started_ = active_ && ds::prof::enabled;
   if (started_) start_ = sampleThread();
+#if DSPERATE_JIT
+  if (started_) ds::jit::sample_arm();
+#endif
 }
 
 void ProfileSession::frameComplete(double milliseconds) noexcept {
@@ -110,6 +113,7 @@ void ProfileSession::finish(std::FILE* out) noexcept {
         static_cast<unsigned long long>(delta.arm7));
 #if DSPERATE_JIT
     ds::jit::churn_report(out);
+    ds::jit::sample_report(out);
 #endif
     reportThread(out);
   } catch (...) {

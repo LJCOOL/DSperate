@@ -1046,7 +1046,7 @@ void span_attr_persp(s32 y0, s32 y1, const u32* fac, u32 n, s32* out, u32 fmax) 
 namespace {
 // Endpoint constants for attributes [k0, k1): base, |y1-y0|, direction, flatness, max diff (for narrow_ok).
 struct AttrSet {
-  int32x4_t base[5]; uint32x4_t d[5]; bool up[5], flat[5];
+  int32x4_t base[5]; uint32x4_t d[5], upm[5]; bool up[5], flat[5];
   u32 dmax = 0;
   AttrSet(const s32* y0, const s32* y1, int k0, int k1) {
     for (int k = k0; k < k1; ++k) {
@@ -1055,6 +1055,7 @@ struct AttrSet {
       base[k] = vdupq_n_s32(flat[k] ? y0[k] : (up[k] ? y0[k] : y1[k]));
       const u32 dk = static_cast<u32>(up[k] ? y1[k] - y0[k] : y0[k] - y1[k]);
       d[k] = vdupq_n_u32(dk);
+      upm[k] = vdupq_n_u32(up[k] ? ~0u : 0u);
       if (!flat[k] && dk > dmax) dmax = dk;
     }
   }
@@ -1084,7 +1085,10 @@ void span_attrs2n_body(const AttrSet& a, const u32* fac, u32 n, s16* sc, s16* tc
     const uint32x4_t i0 = vsubq_u32(k256, f0), i1 = vsubq_u32(k256, f1);
     for (int k = 3; k < 5; ++k) {
       int32x4_t v0, v1;
-      if (a.flat[k]) { v0 = a.base[k]; v1 = a.base[k]; }
+      if (narrow) {
+        v0 = mul8_add(a.base[k], a.d[k], vbslq_u32(a.upm[k], f0, i0), true);
+        v1 = mul8_add(a.base[k], a.d[k], vbslq_u32(a.upm[k], f1, i1), true);
+      } else if (a.flat[k]) { v0 = a.base[k]; v1 = a.base[k]; }
       else { v0 = mul8_add(a.base[k], a.d[k], a.up[k] ? f0 : i0, narrow); v1 = mul8_add(a.base[k], a.d[k], a.up[k] ? f1 : i1, narrow); }
       vst1q_s16(tout[k - 3] + i, vreinterpretq_s16_u16(vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(v0)),
                                                                    vmovn_u32(vreinterpretq_u32_s32(v1)))));
@@ -1102,7 +1106,10 @@ void span_attrs5n_body(const AttrSet& a, const u32* fac, u32 n, u8* vr, u8* vg, 
     const uint32x4_t i0 = vsubq_u32(k256, f0), i1 = vsubq_u32(k256, f1);
     for (int k = 0; k < 5; ++k) {
       int32x4_t v0, v1;
-      if (a.flat[k]) { v0 = a.base[k]; v1 = a.base[k]; }
+      if (narrow) {   // branchless: a flat attribute's zero difference adds nothing
+        v0 = mul8_add(a.base[k], a.d[k], vbslq_u32(a.upm[k], f0, i0), true);
+        v1 = mul8_add(a.base[k], a.d[k], vbslq_u32(a.upm[k], f1, i1), true);
+      } else if (a.flat[k]) { v0 = a.base[k]; v1 = a.base[k]; }
       else { v0 = mul8_add(a.base[k], a.d[k], a.up[k] ? f0 : i0, narrow); v1 = mul8_add(a.base[k], a.d[k], a.up[k] ? f1 : i1, narrow); }
       if (k < 3) {   // (v >> 3) & 0xFF: the two narrowing moves mask it
         const uint16x8_t w = vcombine_u16(vmovn_u32(vshrq_n_u32(vreinterpretq_u32_s32(v0), 3)),
@@ -1416,12 +1423,9 @@ static u32 depth_candidates_generated(const s32* z, const u32* dstz, const u32* 
       }
     } else { v = vandq_u32(ok, one); (void)two; (void)under_off; }
     const uint16x4_t v16 = vmovn_u32(v);
-    const uint8x8_t v8 = vmovn_u16(vcombine_u16(v16, v16));
-    // The byte plane can start at an unaligned batch offset on ARMv7.
-    pass[i + 0] = vget_lane_u8(v8, 0);
-    pass[i + 1] = vget_lane_u8(v8, 1);
-    pass[i + 2] = vget_lane_u8(v8, 2);
-    pass[i + 3] = vget_lane_u8(v8, 3);
+    // One word store; memcpy keeps it legal at the unaligned batch offsets ARMv7 sees.
+    const u32 w = vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(v16, v16))), 0);
+    std::memcpy(pass + i, &w, 4);
     any = vorrq_u32(any, v);
   }
   if (compat::maxv_u32(any) == 0) return 0;
@@ -1532,12 +1536,9 @@ static u32 depth_candidates_shadow_m(const s32* z, const u32* dstz, const u32* d
       }
     }
     const uint16x4_t v16 = vmovn_u32(v);
-    const uint8x8_t v8 = vmovn_u16(vcombine_u16(v16, v16));
-    // The byte plane can start at an unaligned batch offset on ARMv7.
-    pass[i + 0] = vget_lane_u8(v8, 0);
-    pass[i + 1] = vget_lane_u8(v8, 1);
-    pass[i + 2] = vget_lane_u8(v8, 2);
-    pass[i + 3] = vget_lane_u8(v8, 3);
+    // One word store; memcpy keeps it legal at the unaligned batch offsets ARMv7 sees.
+    const u32 w = vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(v16, v16))), 0);
+    std::memcpy(pass + i, &w, 4);
     any = vorrq_u32(any, v);
   }
   if (compat::maxv_u32(any) == 0) return 0;

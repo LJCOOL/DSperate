@@ -447,6 +447,8 @@ private:
     }
     pending_ = 0;
   }
+  // Unpredicated charges may ride to the next memory access, call or exit.
+  void settle_pending() { if (cond_ != AL || rt().trace || rt().cyclog) flush_pending(); }
   // The test clobbers NZCV; live guest flags are parked in a temp.
   void emit_budget_check(u32 exit_key, bool flags_live) {
     assert(!in_cold());
@@ -1205,7 +1207,7 @@ void Translator::arm_data_processing(u32 instr, AOp op) {
   const u32 hd = test ? 0 : cache_.write(rd, cond_ != AL);
   const DpOp dop = static_cast<DpOp>(opcode);
   const Shift sh = static_cast<Shift>((instr >> 5) & 3);
-  flush_pending();   // before the body: an S body rewrites the predicating flags
+  settle_pending();   // before the body: an S body rewrites the predicating flags
   if (op == AOp::DpImm) e().dp_imm(dop, s, hd, hn, instr & 0xFFF, cond_);
   else if (op == AOp::DpImmShift) e().dp_reg(dop, s, hd, hn, hm, sh, (instr >> 7) & 0x1F, cond_);
   else e().dp_regshift(dop, s, hd, hn, hm, sh, hs, cond_);
@@ -1414,7 +1416,7 @@ void Translator::translate_arm(u32 instr, bool fb) {
     break;
   default: assert(false && "inline set and fallback set disagree"); break;
   }
-  flush_pending();
+  settle_pending();
   assert(charged_ahead_ == 0 && "a conditional instruction charged less than numC");
   if (branch_form) { cache_.flush(); hot_.bind(skip); }
   cond_ = AL;

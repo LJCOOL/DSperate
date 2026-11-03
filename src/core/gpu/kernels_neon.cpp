@@ -1143,6 +1143,32 @@ void span_attrs5n_body(const AttrSet& a, const u32* fac, u32 n, u8* vr, u8* vg, 
     }
   }
 }
+
+// Sixteen-bit lanes, eight pixels per op: with f <= 256, the low 16 bits of
+// (d*f)>>8 are (d>>8)*f + ((d&255)*f >> 8), all exact mod 2^16.
+template <int k0, int k1>
+void span_attrs_body16(const s32* y0, const s32* y1, const u32* fac, u32 n, u8* const* cout, s16* const* tout) {
+  uint16x8_t base[5], dh[5], dl[5], upm[5];
+  for (int k = k0; k < k1; ++k) {
+    const bool up = y0[k] < y1[k];
+    const u32 d = static_cast<u32>(up ? y1[k] - y0[k] : y0[k] - y1[k]);
+    base[k] = vdupq_n_u16(static_cast<u16>(up ? y0[k] : y1[k]));
+    dh[k] = vdupq_n_u16(static_cast<u16>(d >> 8));
+    dl[k] = vdupq_n_u16(static_cast<u16>(d & 0xFF));
+    upm[k] = vdupq_n_u16(up ? 0xFFFF : 0);
+  }
+  const uint16x8_t k256 = vdupq_n_u16(256);
+  for (u32 i = 0; i < n; i += 8) {
+    const uint16x8_t f = vcombine_u16(vmovn_u32(vld1q_u32(fac + i)), vmovn_u32(vld1q_u32(fac + i + 4)));
+    const uint16x8_t fi = vsubq_u16(k256, f);
+    for (int k = k0; k < k1; ++k) {
+      const uint16x8_t g = vbslq_u16(upm[k], f, fi);
+      const uint16x8_t v = vsraq_n_u16(vmlaq_u16(base[k], dh[k], g), vmulq_u16(dl[k], g), 8);
+      if (k < 3) vst1_u8(cout[k] + i, vshrn_n_u16(v, 3));   // (v >> 3) & 0xFF
+      else vst1q_s16(tout[k - 3] + i, vreinterpretq_s16_u16(v));
+    }
+  }
+}
 } // namespace
 
 void span_attrs5(const s32* y0, const s32* y1, const u32* fac, u32 n, s32* const* out, u32 fmax) {
@@ -1152,12 +1178,23 @@ void span_attrs5(const s32* y0, const s32* y1, const u32* fac, u32 n, s32* const
 }
 
 void span_attrs2n(const s32* y0, const s32* y1, const u32* fac, u32 n, s16* sc, s16* tc, u32 fmax) {
+  if (fac_bound_of(fac, n, fmax, 0) <= 256) {
+    s16* const tout[2] = {sc, tc};
+    span_attrs_body16<3, 5>(y0, y1, fac, n, nullptr, tout);
+    return;
+  }
   const AttrSet a(y0, y1, 3, 5);
   if (a.dmax == 0 || narrow_ok(fac_bound_of(fac, n, fmax, a.dmax), a.dmax)) span_attrs2n_body<true>(a, fac, n, sc, tc);
   else span_attrs2n_body<false>(a, fac, n, sc, tc);
 }
 
 void span_attrs5n(const s32* y0, const s32* y1, const u32* fac, u32 n, u8* vr, u8* vg, u8* vb, s16* sc, s16* tc, u32 fmax) {
+  if (fac_bound_of(fac, n, fmax, 0) <= 256) {
+    u8* const cout[3] = {vr, vg, vb};
+    s16* const tout[2] = {sc, tc};
+    span_attrs_body16<0, 5>(y0, y1, fac, n, cout, tout);
+    return;
+  }
   const AttrSet a(y0, y1, 0, 5);
   if (a.dmax == 0 || narrow_ok(fac_bound_of(fac, n, fmax, a.dmax), a.dmax)) span_attrs5n_body<true>(a, fac, n, vr, vg, vb, sc, tc);
   else span_attrs5n_body<false>(a, fac, n, vr, vg, vb, sc, tc);
@@ -1264,8 +1301,10 @@ static inline u32 lin_recip(s32 xdiff) {
 // Lanes hold quotient q and remainder r of d*X/xdiff; each 8-pixel step adds
 // the step's quotient and remainder, carrying once when r reaches xdiff.
 struct LinDda {
-  int32x4_t q0, q1, qs;
-  uint32x4_t r0, r1, rs;
+  int32x4_t q0, q1;
+  uint32x4_t r0, r1;
+  s32 qstep;
+  u32 rstep;
   void set(s32 y0, s32 y1, s32 xv0, s32 xdiff, u32 m) {
     const bool up = y0 <= y1;
     const u32 d = static_cast<u32>(up ? y1 - y0 : y0 - y1), xd = static_cast<u32>(xdiff);
@@ -1290,59 +1329,50 @@ struct LinDda {
     if (q8 * xd > n8) --q8;
     const u32 r8 = n8 - q8 * xd;
     // Descending X: a step of -8 is -(q8+1) with remainder xdiff-r8.
-    s32 qstep = static_cast<s32>(q8);
-    u32 rstep = r8;
+    qstep = static_cast<s32>(q8);
+    rstep = r8;
     if (!up) { qstep = -qstep; if (r8) { --qstep; rstep = xd - r8; } }
-    qs = vdupq_n_s32(qstep);
-    rs = vdupq_n_u32(rstep);
-  }
-  [[gnu::always_inline]] static void step(int32x4_t& q, uint32x4_t& r, int32x4_t qs, uint32x4_t rs, uint32x4_t vxd) {
-    r = vaddq_u32(r, rs);
-    const uint32x4_t c = vcgeq_u32(r, vxd);
-    r = vsubq_u32(r, vandq_u32(c, vxd));
-    q = vsubq_s32(vaddq_s32(q, qs), vreinterpretq_s32_u32(c));
   }
 };
 
+// Exact 32-bit setup, then stepped in 16-bit lanes: outputs keep only the low
+// 16 bits, and remainders stay below 2*xdiff.
 template <typename Store>
 [[gnu::always_inline]] static inline void lin_dda_run(s32 y0, s32 y1, s32 xv0, u32 n, s32 xdiff, u32 m, Store store) {
   LinDda a;
   a.set(y0, y1, xv0, xdiff, m);
-  const uint32x4_t vxd = vdupq_n_u32(static_cast<u32>(xdiff));
+  uint16x8_t q = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(a.q0)), vmovn_u32(vreinterpretq_u32_s32(a.q1)));
+  uint16x8_t r = vcombine_u16(vmovn_u32(a.r0), vmovn_u32(a.r1));
+  const uint16x8_t qs = vdupq_n_u16(static_cast<u16>(a.qstep)), rs = vdupq_n_u16(static_cast<u16>(a.rstep));
+  const uint16x8_t vxd = vdupq_n_u16(static_cast<u16>(xdiff));
   for (u32 i = 0; i < n; i += 8) {
-    store(i, a.q0, a.q1);
-    LinDda::step(a.q0, a.r0, a.qs, a.rs, vxd);
-    LinDda::step(a.q1, a.r1, a.qs, a.rs, vxd);
+    store(i, q);
+    r = vaddq_u16(r, rs);
+    const uint16x8_t c = vcgeq_u16(r, vxd);
+    r = vsubq_u16(r, vandq_u16(c, vxd));
+    q = vsubq_u16(vaddq_u16(q, qs), c);   // all-ones c carries one
   }
 }
 
-[[gnu::always_inline]] static inline void store_rgb8(u8* out, u32 i, int32x4_t v0, int32x4_t v1) {
-  // (v >> 3) & 0xFF: the two narrowing moves mask it
-  const uint16x8_t w = vcombine_u16(vmovn_u32(vshrq_n_u32(vreinterpretq_u32_s32(v0), 3)),
-                                    vmovn_u32(vshrq_n_u32(vreinterpretq_u32_s32(v1), 3)));
-  vst1_u8(out + i, vmovn_u16(w));
-}
+[[gnu::always_inline]] static inline void store_rgb8(u8* out, u32 i, uint16x8_t v) { vst1_u8(out + i, vshrn_n_u16(v, 3)); }
 
-[[gnu::always_inline]] static inline void store_s16x8(s16* out, u32 i, int32x4_t v0, int32x4_t v1) {
-  vst1q_s16(out + i, vreinterpretq_s16_u16(vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(v0)),
-                                                       vmovn_u32(vreinterpretq_u32_s32(v1)))));
-}
+[[gnu::always_inline]] static inline void store_s16x8(s16* out, u32 i, uint16x8_t v) { vst1q_s16(out + i, vreinterpretq_s16_u16(v)); }
 
 void span_attrs5n_lin(const s32* y0, const s32* y1, s32 xv0, u32 n, s32 xdiff, u8* vr, u8* vg, u8* vb, s16* sc, s16* tc) {
   const u32 m = lin_recip(xdiff);
   u8* const cout[3] = {vr, vg, vb};
   for (int k = 0; k < 3; ++k) {
     u8* const o = cout[k];
-    lin_dda_run(y0[k], y1[k], xv0, n, xdiff, m, [o](u32 i, int32x4_t v0, int32x4_t v1) { store_rgb8(o, i, v0, v1); });
+    lin_dda_run(y0[k], y1[k], xv0, n, xdiff, m, [o](u32 i, uint16x8_t v) { store_rgb8(o, i, v); });
   }
-  lin_dda_run(y0[3], y1[3], xv0, n, xdiff, m, [sc](u32 i, int32x4_t v0, int32x4_t v1) { store_s16x8(sc, i, v0, v1); });
-  lin_dda_run(y0[4], y1[4], xv0, n, xdiff, m, [tc](u32 i, int32x4_t v0, int32x4_t v1) { store_s16x8(tc, i, v0, v1); });
+  lin_dda_run(y0[3], y1[3], xv0, n, xdiff, m, [sc](u32 i, uint16x8_t v) { store_s16x8(sc, i, v); });
+  lin_dda_run(y0[4], y1[4], xv0, n, xdiff, m, [tc](u32 i, uint16x8_t v) { store_s16x8(tc, i, v); });
 }
 
 void span_attrs2n_lin(const s32* y0, const s32* y1, s32 xv0, u32 n, s32 xdiff, s16* sc, s16* tc) {
   const u32 m = lin_recip(xdiff);
-  lin_dda_run(y0[3], y1[3], xv0, n, xdiff, m, [sc](u32 i, int32x4_t v0, int32x4_t v1) { store_s16x8(sc, i, v0, v1); });
-  lin_dda_run(y0[4], y1[4], xv0, n, xdiff, m, [tc](u32 i, int32x4_t v0, int32x4_t v1) { store_s16x8(tc, i, v0, v1); });
+  lin_dda_run(y0[3], y1[3], xv0, n, xdiff, m, [sc](u32 i, uint16x8_t v) { store_s16x8(sc, i, v); });
+  lin_dda_run(y0[4], y1[4], xv0, n, xdiff, m, [tc](u32 i, uint16x8_t v) { store_s16x8(tc, i, v); });
 }
 
 void span_attr_linear(s32 y0, s32 y1, s32 xv0, u32 n, s32 xdiff, s32* out) {

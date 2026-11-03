@@ -12,6 +12,7 @@
 #include "core/cpu/jit/block_shape.h"
 #include "core/cpu/arm_decode.h"
 #include "core/cpu/cpu_cycles.h"
+#include "core/cpu/timing_mode.h"
 #include "core/nds.h"
 
 #include <algorithm>
@@ -316,6 +317,7 @@ private:
   const u8* t7_ = nullptr;
   u32 code_region7_ = 0;
   bool bl_prefix_valid_ = false;
+  u32 cur_raw_ = 0;
   u32  bl_prefix_lr_ = 0;
 
   u8* cold_buf_;
@@ -412,7 +414,7 @@ private:
     return static_cast<int>(mem::Timing::cost7_offset(code_region7_ == 0x02, cdi, static_cast<u32>(ni), word));
   }
   bool needs_fallback_cost7(u32 raw) const {
-    if (a9_) return false;
+    if (a9_ || g_fast_timing) return false;
     if (thumb_) {
       switch (arm::decode_thumb(static_cast<u16>(raw))) {
       case TOp::LdrPcRel: return cost7_slot(true, true) < 0;
@@ -430,6 +432,8 @@ private:
     }
   }
   u32 numC_internal() const { return a9_ ? numC(pc_) : numC_nonseq7(); }
+  // Fast timing: numC plus a constant per data access, no overlap or region rules.
+  u32 fast_cost(u32 n) const { return numC_internal() + n * fast_data(cpu_, cur_raw_, thumb_); }
   void add_pending(u32 c) {
     if (charged_ahead_) { const u32 k = std::min(c, charged_ahead_); c -= k; charged_ahead_ -= k; }
     pending_ += c;
@@ -447,6 +451,7 @@ private:
     }
     pending_ = 0;
   }
+  void charge_now(u32 c) { pending_ += c; flush_pending(); }
   // Unpredicated charges may ride to the next memory access, call or exit.
   void settle_pending() { if (cond_ != AL || rt().trace || rt().cyclog) flush_pending(); }
   // The test clobbers NZCV; live guest flags are parked in a temp.
@@ -639,11 +644,12 @@ private:
   // known at translate time (ARM9 pc-relative literal).
   void emit_single(Mem m, u32 a, u32 data, u32 rd, bool cdi, int const_nd = -1) {
     const bool load = is_load(m), word = is_word(m);
-    const bool const_cost = const_nd >= 0;
+    const bool ftime = g_fast_timing;
+    const bool const_cost = const_nd >= 0 && !ftime;
     if (const_cost) add_pending(const_charge(static_cast<u32>(const_nd)));
     flush_pending();
-    const int slot7 = const_cost ? -1 : cost7_slot(cdi, word);
-    assert(a9_ || const_cost || slot7 >= 0);
+    const int slot7 = (const_cost || ftime) ? -1 : cost7_slot(cdi, word);
+    assert(a9_ || const_cost || ftime || slot7 >= 0);
     // Fastmem: no walk; a refused access faults into fm_cold_walk.
     const bool fast = fm_fast();
     const u32 f = fast ? 0xFFu : flags_begin();
@@ -679,7 +685,8 @@ private:
     case Mem::St16: e().and_imm(en, en, ~1u); site(); e().strh(data, en, 0); break;
     case Mem::St8:  site(); e().strb(data, en, 0); break;
     }
-    if (!const_cost) {
+    if (ftime) charge_now(fast_cost(1));
+    else if (!const_cost) {
       const u32 c = cache_.temp();
       if (a9_) { emit_data_cost(a, c, en, word, false, !load); emit_charge(c, a, en, en, cdi); }
       else { emit_cost7(a, c, en, slot7); e().sub_reg(R_BUDGET, R_BUDGET, c); }
@@ -703,7 +710,8 @@ private:
       emit_load_post(m, 0, 1, 2);
       if (const u32 h = pinned_host(rd); h != 0xFF) e().mov(h, 0); else e().str(0, R_CTX, off_reg(rd));
     }
-    if (!const_cost) {
+    if (ftime) charge_now(fast_cost(1));
+    else if (!const_cost) {
       if (a9_) { emit_data_cost(1, 2, 3, word, false, !load); emit_charge(2, 1, 3, SCRATCH4, cdi); }
       else { emit_cost7(1, 2, 3, slot7); e().sub_reg(R_BUDGET, R_BUDGET, 2); }
     }
@@ -788,7 +796,10 @@ private:
     if (t_w != 0xFF) cache_.release(t_w);
     cache_.release(en);
     // cost: N + (n - 1) S
-    if (pc_in_list) {
+    if (pc_in_list && g_fast_timing) {   // the stub's constant refill stands for numC
+      charge_now(n * fast_data(cpu_, cur_raw_, thumb_));
+      emit_branch_indirect(hpc, interwork_pc);
+    } else if (pc_in_list) {
       // CDI cost depends on the post-jump pc: charged by the stub.
       const u32 c = cache_.temp(), t = cache_.temp();
       emit_data_cost(a, c, t, true, false, false);
@@ -801,6 +812,8 @@ private:
       }
       cache_.release(t);
       emit_branch_indirect(hpc, interwork_pc, true, c, a);
+    }
+    if (pc_in_list) {
       cold_begin(fail);
       if (f != 0xFF) e().msr_apsr_nzcvq(f);
       const size_t fb = cold_.size();                 // walk failures enter here
@@ -810,20 +823,23 @@ private:
       if (fast) { cold_begin({}); fm_cold_walk(a, en, patch, !load, fb); cur_ = &hot_; }
       return;
     }
-    const u32 c = cache_.temp(), t = cache_.temp();
-    emit_data_cost(a, c, t, true, false, !load);
-    if (n > 1) {
-      const u32 c2 = cache_.temp();
-      emit_data_cost(a, c2, t, true, true, !load);
-      e().mov_imm(t, n - 1);
-      e().mla(c, c2, t, c);
-      cache_.release(c2);
+    if (g_fast_timing) charge_now(fast_cost(n));
+    else {
+      const u32 c = cache_.temp(), t = cache_.temp();
+      emit_data_cost(a, c, t, true, false, !load);
+      if (n > 1) {
+        const u32 c2 = cache_.temp();
+        emit_data_cost(a, c2, t, true, true, !load);
+        e().mov_imm(t, n - 1);
+        e().mla(c, c2, t, c);
+        cache_.release(c2);
+      }
+      const u32 t1 = cache_.temp();
+      emit_charge(c, a, t, t1, load);
+      cache_.release(t1);
+      cache_.release(t);
+      cache_.release(c);
     }
-    const u32 t1 = cache_.temp();
-    emit_charge(c, a, t, t1, load);
-    cache_.release(t1);
-    cache_.release(t);
-    cache_.release(c);
     const size_t join = hot_.size();
     const RegCache::State s1 = cache_.save();
     cold_begin(fail);
@@ -1643,6 +1659,7 @@ bool Translator::run() {
     cache_.begin_instr();
     if (rt().trace) emit_call2(reinterpret_cast<const void*>(&jit_h_trace), in.raw, make_key(in.addr, thumb_));
     if (rt().cyclog) emit_call2(reinterpret_cast<const void*>(&jit_h_cyclog), in.raw, make_key(in.addr, thumb_));
+    cur_raw_ = in.raw;
     if (thumb_) translate_thumb(static_cast<u16>(in.raw), in.fallback); else translate_arm(in.raw, in.fallback);
     rt().stats.instrs_translated++;
     if (ended_) break;

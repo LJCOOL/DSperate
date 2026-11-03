@@ -1497,16 +1497,28 @@ u32 span_depth_candidates(int mode, s32 z0, s32 z1, s32 xv0, u32 n, s32 xdiff, s
   const int32x4_t base = vdupq_n_s32(up ? z0 : z1);
   const uint32x4_t disp = vdupq_n_u32(static_cast<u32>((up ? z1 - z0 : z0 - z1) >> 9));
   const uint32x4_t recip = vdupq_n_u32(static_cast<u32>(xrecip));
-  // Match span_z_linear's integer operations and rounding exactly. Keep the
-  // generated vector live for the test, while storing it for later resolve.
-  auto generate = [=](u32 i) {
-    const s32 factor0 = up ? xv0 + static_cast<s32>(i) : xdiff - xv0 - static_cast<s32>(i);
-    const int32x4_t factors = up ? vaddq_s32(vdupq_n_s32(factor0), kLane) : vsubq_s32(vdupq_n_s32(factor0), kLane);
-    const uint32x4_t df = vmulq_u32(disp, vreinterpretq_u32_s32(factors));
-    const uint64x2_t lo = vshrq_n_u64(vmull_u32(vget_low_u32(df), vget_low_u32(recip)), 13);
-    const uint64x2_t hi = vshrq_n_u64(compat::mull_high_u32(df, recip), 13);
-    const int32x4_t value = vaddq_s32(base, vreinterpretq_s32_u32(vcombine_u32(vmovn_u64(lo), vmovn_u64(hi))));
+  // Lanes hold z = (disp*X*recip) >> 13 as quotient and 13-bit remainder, then
+  // step four pixels by adding a constant and carrying the remainder's overflow.
+  const s32 factor0 = up ? xv0 : xdiff - xv0;
+  const int32x4_t factors = up ? vaddq_s32(vdupq_n_s32(factor0), kLane) : vsubq_s32(vdupq_n_s32(factor0), kLane);
+  const uint32x4_t df = vmulq_u32(disp, vreinterpretq_u32_s32(factors));
+  const uint64x2_t lo = vshrq_n_u64(vmull_u32(vget_low_u32(df), vget_low_u32(recip)), 13);
+  const uint64x2_t hi = vshrq_n_u64(compat::mull_high_u32(df, recip), 13);
+  const uint32x4_t m13 = vdupq_n_u32(0x1FFF);
+  int32x4_t q = vaddq_s32(base, vreinterpretq_s32_u32(vcombine_u32(vmovn_u64(lo), vmovn_u64(hi))));
+  uint32x4_t r = vandq_u32(vmulq_u32(df, recip), m13);
+  const u64 c4 = static_cast<u64>(vgetq_lane_u32(disp, 0)) * 4 * static_cast<u32>(xrecip);
+  s32 qstep = static_cast<s32>(c4 >> 13);
+  u32 rstep = static_cast<u32>(c4) & 0x1FFF;
+  if (!up) { qstep = -qstep; if (rstep) { --qstep; rstep = 0x2000 - rstep; } }   // a -4 step
+  const int32x4_t qs = vdupq_n_s32(qstep);
+  const uint32x4_t rs = vdupq_n_u32(rstep);
+  auto generate = [=](u32 i) mutable {
+    const int32x4_t value = q;
     vst1q_s32(z + i, value);
+    r = vaddq_u32(r, rs);
+    q = vaddq_s32(vaddq_s32(q, qs), vreinterpretq_s32_u32(vshrq_n_u32(r, 13)));
+    r = vandq_u32(r, m13);
     return value;
   };
   return dispatch_depth_generated(mode, z, dstz, dstattr, n, pass, under_off, generate);

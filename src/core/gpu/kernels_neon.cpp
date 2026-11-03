@@ -988,6 +988,27 @@ void span_factor(s32 xv0, u32 n, s32 xdiff, s32 w0n, s32 w0d, s32 w1d, u32* fac)
       acc = vaddq_u32(acc, inc);
     }
     return;
+  } else if (w0n >= 0 && w0d > 0 && w1d > 0 &&
+             static_cast<u64>(xdiff) * static_cast<u32>(std::max({w0n, w0d, w1d})) < (u64{1} << 24)) {
+    // Bounded span: den is exact in float and never zero, and the quotient
+    // stays <= 256, so the estimate is within one and needs no checks.
+    den = vreinterpretq_u32_s32(vaddq_s32(vmulq_s32(x0, vdupq_n_s32(w0d)),
+                                          vmulq_s32(vsubq_s32(vdupq_n_s32(xdiff), x0), vdupq_n_s32(w1d))));
+    for (u32 i = 0; i < n; i += 4) {
+      const float32x4_t fd = vcvtq_f32_u32(den);
+      float32x4_t rcp = vrecpeq_f32(fd);
+      rcp = vmulq_f32(rcp, vrecpsq_f32(fd, rcp));
+      uint32x4_t q = vcvtq_u32_f32(vmulq_f32(vcvtq_f32_u32(num), rcp));
+      uint32x4_t r = vsubq_u32(num, vmulq_u32(q, den));
+      const uint32x4_t over = vcgtq_u32(r, num);
+      q = vaddq_u32(q, over);
+      r = vaddq_u32(r, vandq_u32(over, den));
+      q = vsubq_u32(q, vcgeq_u32(r, den));
+      vst1q_u32(fac + i, q);
+      num = vaddq_u32(num, dnum);
+      den = vaddq_u32(den, dden);
+    }
+    return;
   } else {
     den = vreinterpretq_u32_s32(vaddq_s32(vmulq_s32(x0, vdupq_n_s32(w0d)),
                                           vmulq_s32(vsubq_s32(vdupq_n_s32(xdiff), x0), vdupq_n_s32(w1d))));

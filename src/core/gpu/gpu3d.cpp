@@ -1079,6 +1079,16 @@ void Gpu3D::vec_test(u32 param) {
 
 // ---- frame --------------------------------------------------------------------
 
+// Stable sort by the low 16 sort_key bits: two byte-wide counting passes, keys read once each.
+static void sort_polys(const Polygon** a, u32 n, const Polygon** tmp) {
+  if (n < 2) return;
+  u32 lo[257] = {}, hi[257] = {};
+  for (u32 i = 0; i < n; ++i) { const u32 k = a[i]->sort_key; ++lo[(k & 0xFF) + 1]; ++hi[((k >> 8) & 0xFF) + 1]; }
+  for (u32 b = 0; b < 256; ++b) { lo[b + 1] += lo[b]; hi[b + 1] += hi[b]; }
+  for (u32 i = 0; i < n; ++i) tmp[lo[a[i]->sort_key & 0xFF]++] = a[i];
+  for (u32 i = 0; i < n; ++i) a[hi[(tmp[i]->sort_key >> 8) & 0xFF]++] = tmp[i];
+}
+
 void Gpu3D::finalise_list() {
     if (num_polygons_) {
       // Opaque polygons first, then translucent; each group stable-sorted by
@@ -1087,8 +1097,9 @@ void Gpu3D::finalise_list() {
       const Polygon* pr = cur_pram();
       auto& rp = render_polys_[bank_];
       for (u32 i = 0; i < num_polygons_; ++i) { const Polygon* p = &pr[i]; if (p->translucent) rp[it++] = p; else rp[io++] = p; }
-      std::stable_sort(rp.begin(), rp.begin() + ((flush_attr_ & 1) ? num_opaque_ : num_polygons_),
-                       [](const Polygon* a, const Polygon* b) { return a->sort_key < b->sort_key; });
+      // Groups are already split, so sorting each by the low 16 bits matches a whole-key sort.
+      sort_polys(rp.data(), num_opaque_, sort_tmp_.data());
+      if (!(flush_attr_ & 1)) sort_polys(rp.data() + num_opaque_, num_polygons_ - num_opaque_, sort_tmp_.data());
     }
     render_count_[bank_] = num_polygons_;
     ++swaps_;

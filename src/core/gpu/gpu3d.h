@@ -266,6 +266,7 @@ private:
   // Sorted list per bank: a SWAP may finalise the next list while the previous one's raster runs.
   std::array<std::array<const Polygon*, PRAM_BANK>, BANKS> render_polys_{};
   std::array<u32, BANKS> render_count_{};
+  std::array<const Polygon*, PRAM_BANK> sort_tmp_{};   // finalise_list radix scratch
   u64 swaps_ = 0;
   bool list_unconsumed_ = false;   // a finalised list is waiting for a render (C_GX_LIST_DROPPED)
   bool render_identical_ = false;

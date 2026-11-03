@@ -526,8 +526,8 @@ void retro_run() {
                                       : std::chrono::steady_clock::time_point{};
     session->nds->run_frame();
     if (profiling) {
-      // Accumulators are thread-local plain integers. Join before snapshotting.
-      quiesceProfileWorkers();
+      // No worker join here: it would draw the next 3D frame on this thread.
+      // Worker totals are approximate until the final report.
       const double ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - frame_start).count();
       session->profile.frameComplete(ms);

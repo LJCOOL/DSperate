@@ -65,5 +65,8 @@ const Stats& stats();
 void report(std::FILE* out);
 // With DS_JIT_CHURN set, print invalidation and retranslation sources; otherwise nothing.
 void churn_report(std::FILE* out);
+// With DS_JIT_SAMPLE set: start sampling the calling thread, then print hot blocks and native symbols.
+void sample_arm();
+void sample_report(std::FILE* out);
 
 } // namespace ds::jit

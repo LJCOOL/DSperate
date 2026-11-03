@@ -28,6 +28,10 @@
 #include <csignal>
 #include <ucontext.h>
 #include <iterator>
+#include <atomic>
+#include <ctime>
+#include <dlfcn.h>
+#include <sys/syscall.h>
 #include <algorithm>
 #include <vector>
 
@@ -153,6 +157,157 @@ void kill_block(JitCpu& jc, Block* b) {
   g_rt.stats.blocks_invalidated++;
 }
 
+// Named stub entry points, sorted by address; each runs to the next.
+static std::vector<std::pair<const u8*, std::string>> stub_table(const Runtime& r) {
+  std::vector<std::pair<const u8*, std::string>> v;
+  auto add = [&](const void* p, const char* name) { if (p) v.emplace_back(static_cast<const u8*>(p), name); };
+  add(reinterpret_cast<const void*>(r.enter), "jit_stub_enter"); add(r.enter_light, "jit_stub_enter_light");
+  add(reinterpret_cast<const void*>(r.run_loop), "jit_stub_run_loop");
+  add(r.exit_key, "jit_stub_exit_key"); add(r.exit_key_lit, "jit_stub_exit_key_lit"); add(r.exit_r15, "jit_stub_exit_r15");
+  add(r.call_pure, "jit_stub_call_pure"); add(r.call_full, "jit_stub_call_full"); add(r.call2, "jit_stub_call2");
+  add(r.poll, "jit_stub_poll"); add(r.flush_exit, "jit_stub_flush_exit");
+  static const char* const sz[3] = {"8", "16", "32"};
+  for (int i = 0; i < 3; ++i) { add(r.slow_load[i], (std::string("jit_stub_slow_load") + sz[i]).c_str()); add(r.slow_store[i], (std::string("jit_stub_slow_store") + sz[i]).c_str()); }
+  add(r.merge_keep_cv, "jit_stub_merge_keep_cv"); add(r.merge_set_c, "jit_stub_merge_set_c");
+  for (int c = 0; c < 2; ++c) {
+    const JitCpu& jc = r.cpus[c];
+    const std::string pre = c == 0 ? "jit_stub9_" : "jit_stub7_";
+    add(jc.dispatch, (pre + "dispatch").c_str()); add(jc.link, (pre + "link").c_str()); add(jc.fallback, (pre + "fallback").c_str());
+    add(jc.branch_indirect, (pre + "branch_indirect").c_str()); add(jc.branch_indirect_cdi, (pre + "branch_indirect_cdi").c_str());
+  }
+  std::sort(v.begin(), v.end());
+  return v;
+}
+
+// DS_JIT_SAMPLE=1: a 1 kHz timer samples the emulation thread's host pc;
+// JIT hits fold into guest blocks, the rest into native symbols.
+namespace sample {
+#if defined(__linux__) && (defined(__arm__) || defined(__aarch64__))
+constexpr u32 CAP = 1u << 20;
+static uintptr_t pcs[CAP];
+static std::atomic<u32> n{0};
+static u32 folded = 0;
+static bool armed = false;
+struct Reg { const u8* entry; u32 size; Block* b; };
+static std::vector<Reg> regs;                       // blocks of the current arena, by entry
+static std::map<std::pair<u8, u32>, u64> by_block;  // (owner, key)
+static std::map<std::pair<u8, u32>, std::string> guest;   // guest bytes of each sampled block
+static std::map<uintptr_t, u64> native;              // host pc outside the arena
+static std::vector<std::pair<const u8*, std::string>> stubs;
+static u64 total = 0, in_arena = 0;
+static bool on() { static const bool e = std::getenv("DS_JIT_SAMPLE") != nullptr; return e; }
+
+static void handler(int, siginfo_t*, void* uctx) {
+  const ucontext_t* uc = static_cast<const ucontext_t*>(uctx);
+#if defined(__aarch64__)
+  const uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
+#else
+  const uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext.arm_pc);
+#endif
+  const u32 i = n.load(std::memory_order_relaxed);
+  if (i < CAP) { pcs[i] = pc; n.store(i + 1, std::memory_order_release); }
+}
+
+static void arm() {
+  if (armed || !on()) return;
+  armed = true;
+  struct sigaction sa{};
+  sa.sa_sigaction = handler;
+  sa.sa_flags = SA_SIGINFO | SA_RESTART;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGPROF, &sa, nullptr);
+  sigevent ev{};
+  ev.sigev_notify = SIGEV_THREAD_ID;
+  ev.sigev_signo = SIGPROF;
+  ev._sigev_un._tid = static_cast<pid_t>(syscall(SYS_gettid));
+  timer_t t;
+  if (timer_create(CLOCK_MONOTONIC, &ev, &t) != 0) return;
+  itimerspec its{};
+  its.it_interval.tv_nsec = 1000000;
+  its.it_value.tv_nsec = 1000000;
+  timer_settime(t, 0, &its, nullptr);
+}
+
+static void add_block(Block* b) {
+  if (on()) regs.push_back({b->entry, b->size, b});
+}
+
+// Attributes samples so far against the live arena; runs before a reset reuses it.
+static void fold() {
+  if (!on()) return;
+  const u32 end = n.load(std::memory_order_acquire);
+  std::vector<Reg> sorted = regs;
+  std::sort(sorted.begin(), sorted.end(), [](const Reg& a, const Reg& b) { return a.entry < b.entry; });
+  const uintptr_t lo = reinterpret_cast<uintptr_t>(g_rt.arena), hi = lo + g_rt.cap;
+  for (u32 i = folded; i < end; ++i) {
+    const uintptr_t pc = pcs[i];
+    ++total;
+    if (pc < lo || pc >= hi) { native[pc]++; continue; }
+    ++in_arena;
+    auto it = std::upper_bound(sorted.begin(), sorted.end(), pc, [](uintptr_t p, const Reg& r) { return p < reinterpret_cast<uintptr_t>(r.entry); });
+    if (it == sorted.begin()) {   // stubs: key indexes stub_table
+      if (stubs.empty()) stubs = stub_table(g_rt);
+      const auto st = std::upper_bound(stubs.begin(), stubs.end(), pc, [](uintptr_t p, const auto& e) { return p < reinterpret_cast<uintptr_t>(e.first); });
+      by_block[{2, static_cast<u32>(st - stubs.begin())}]++;
+      continue;
+    }
+    --it;
+    if (pc >= reinterpret_cast<uintptr_t>(it->entry) + it->size) { by_block[{3, 0}]++; continue; }   // between blocks
+    const std::pair<u8, u32> k{it->b->owner, it->b->key};
+    if (by_block[k]++ == 0) guest[k].assign(reinterpret_cast<const char*>(it->b->guest_copy), it->b->guest_copy_len);
+  }
+  folded = end;
+}
+
+static void reset() { fold(); regs.clear(); }
+
+static void report(std::FILE* out) {
+  if (!on()) return;
+  fold();
+  std::fprintf(out, "[sample] total %llu in_jit %llu (%.1f%%)\n", (unsigned long long)total, (unsigned long long)in_arena, total ? 100.0 * in_arena / total : 0.0);
+  std::vector<std::pair<u64, std::pair<u8, u32>>> v;
+  for (auto& kv : by_block) v.push_back({kv.second, kv.first});
+  std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+  for (size_t i = 0; i < v.size() && i < 60; ++i) {
+    const auto k = v[i].second;
+    if (k.first >= 2) {
+      const char* name = k.first == 3 ? "between_blocks" : k.second == 0 ? "lut" : k.second <= stubs.size() ? stubs[k.second - 1].second.c_str() : "?";
+      std::fprintf(out, "[sample] stub %s %llu %.2f%%\n", name, (unsigned long long)v[i].first, total ? 100.0 * v[i].first / total : 0.0);
+      continue;
+    }
+    std::fprintf(out, "[sample] block arm%d %08x%s %llu %.2f%% ", k.first == 0 ? 9 : k.first == 1 ? 7 : 0, k.second & ~1u, (k.second & 1) ? "t" : "",
+                 (unsigned long long)v[i].first, total ? 100.0 * v[i].first / total : 0.0);
+    for (unsigned char c : guest[k]) std::fprintf(out, "%02x", c);
+    std::fputc('\n', out);
+  }
+  // Native: by symbol when exported, else by object offset for addr2line.
+  std::map<std::string, u64> sym;
+  for (auto& kv : native) {
+    Dl_info di{};
+    char name[256];
+    if (dladdr(reinterpret_cast<void*>(kv.first), &di) && di.dli_fname) {
+      const char* base = std::strrchr(di.dli_fname, '/');
+      if (di.dli_sname) std::snprintf(name, sizeof name, "%s:%s", base ? base + 1 : di.dli_fname, di.dli_sname);
+      else std::snprintf(name, sizeof name, "%s+%#lx", base ? base + 1 : di.dli_fname, static_cast<unsigned long>(kv.first - reinterpret_cast<uintptr_t>(di.dli_fbase)));
+    } else {
+      std::snprintf(name, sizeof name, "?%#lx", static_cast<unsigned long>(kv.first));
+    }
+    sym[name] += kv.second;
+  }
+  std::vector<std::pair<u64, std::string>> s;
+  for (auto& kv : sym) s.push_back({kv.second, kv.first});
+  std::sort(s.begin(), s.end(), [](auto& a, auto& b) { return a.first > b.first; });
+  for (size_t i = 0; i < s.size() && i < 400; ++i)
+    std::fprintf(out, "[sample] native %s %llu %.2f%%\n", s[i].second.c_str(), (unsigned long long)s[i].first, total ? 100.0 * s[i].first / total : 0.0);
+}
+#else
+static void arm() {}
+static void add_block(Block*) {}
+static void reset() {}
+static void report(std::FILE*) {}
+#endif
+} // namespace sample
+
 void remove_from_page_lists(Block* b) {
   for (u32 i = 0; i < b->npages; ++i) {
     auto it = g_rt.code_pages.find(b->host_pages[i]);
@@ -176,6 +331,7 @@ void reset_arena() {
   }
   for (auto& kv : r.code_pages) set_code_tag(kv.first, false);
   r.code_pages.clear();
+  sample::reset();
   r.fm_blocks.clear();   // fm_slow (guest sites) survives
   r.fm_rels.clear();
   r.block_pool.clear();
@@ -246,23 +402,7 @@ static void perf_map_add(const Block* b, bool arm9) {
 static void perf_map_stubs(const Runtime& r) {
   FILE* map = perf_map_file();
   if (!map) return;
-  std::vector<std::pair<const u8*, std::string>> v;
-  auto add = [&](const void* p, const char* name) { if (p) v.emplace_back(static_cast<const u8*>(p), name); };
-  add(reinterpret_cast<const void*>(r.enter), "jit_stub_enter"); add(r.enter_light, "jit_stub_enter_light");
-  add(reinterpret_cast<const void*>(r.run_loop), "jit_stub_run_loop");
-  add(r.exit_key, "jit_stub_exit_key"); add(r.exit_key_lit, "jit_stub_exit_key_lit"); add(r.exit_r15, "jit_stub_exit_r15");
-  add(r.call_pure, "jit_stub_call_pure"); add(r.call_full, "jit_stub_call_full"); add(r.call2, "jit_stub_call2");
-  add(r.poll, "jit_stub_poll"); add(r.flush_exit, "jit_stub_flush_exit");
-  static const char* const sz[3] = {"8", "16", "32"};
-  for (int i = 0; i < 3; ++i) { add(r.slow_load[i], (std::string("jit_stub_slow_load") + sz[i]).c_str()); add(r.slow_store[i], (std::string("jit_stub_slow_store") + sz[i]).c_str()); }
-  add(r.merge_keep_cv, "jit_stub_merge_keep_cv"); add(r.merge_set_c, "jit_stub_merge_set_c");
-  for (int c = 0; c < 2; ++c) {
-    const JitCpu& jc = r.cpus[c];
-    const std::string pre = c == 0 ? "jit_stub9_" : "jit_stub7_";
-    add(jc.dispatch, (pre + "dispatch").c_str()); add(jc.link, (pre + "link").c_str()); add(jc.fallback, (pre + "fallback").c_str());
-    add(jc.branch_indirect, (pre + "branch_indirect").c_str()); add(jc.branch_indirect_cdi, (pre + "branch_indirect_cdi").c_str());
-  }
-  std::sort(v.begin(), v.end());
+  const std::vector<std::pair<const u8*, std::string>> v = stub_table(r);
   for (size_t i = 0; i < v.size(); ++i) {
     const u8* end = i + 1 < v.size() ? v[i + 1].first : r.arena + r.stubs_end;
     std::fprintf(map, "%llx %llx %s\n", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(v[i].first)),
@@ -424,6 +564,7 @@ Block* translate(JitCpu& jc, u32 key) {
   }
   b->entry = r.arena + r.pos;
   b->size = size;
+  sample::add_block(b);
   if (!r.fm_new.empty()) {
     r.fm_blocks.push_back({b->entry, b->size, static_cast<u32>(r.fm_rels.size()), static_cast<u32>(r.fm_new.size())});
     r.fm_rels.insert(r.fm_rels.end(), r.fm_new.begin(), r.fm_new.end());
@@ -849,6 +990,9 @@ DensitySlot* density_new_slot() {
 }
 
 void churn_report(std::FILE* out) { if (churn::on()) churn::report(out); }
+
+void sample_arm() { sample::arm(); }
+void sample_report(std::FILE* out) { sample::report(out); }
 
 void report(std::FILE* out) {
   const Stats& s = g_rt.stats;

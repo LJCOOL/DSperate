@@ -64,42 +64,42 @@ static std::map<u32, u64> page_last_write;   // guest page -> sched.now()
 static u64 lead_hist[6];
 static u64 lead_n = 0, lead_sum = 0;
 static bool on() { static const bool e = std::getenv("DS_JIT_CHURN") != nullptr; return e; }
-static void report() {
-  auto top = [](auto& m, const char* what, int n, auto print) {
+static void report(std::FILE* out) {
+  auto top = [out](auto& m, const char* what, int n, auto print) {
     using K = std::remove_const_t<std::remove_reference_t<decltype(m.begin()->first)>>;
     std::vector<std::pair<u64, K>> v; for (auto& kv : m) v.push_back({kv.second, kv.first});
     std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
-    std::fprintf(stderr, "[churn] top %s (%zu distinct):\n", what, m.size());
+    std::fprintf(out, "[churn] top %s (%zu distinct):\n", what, m.size());
     for (int i = 0; i < n && i < (int)v.size(); ++i) print(v[i].first, v[i].second);
   };
-  auto pk = [](u64 n, const Key& k) { std::fprintf(stderr, "   %10llu  pc %08x %s arm%d\n", (unsigned long long)n, k.pc, k.dma ? "DMA" : "cpu", k.cpu); };
-  auto pa = [](u64 n, u32 a) { std::fprintf(stderr, "   %10llu  %08x\n", (unsigned long long)n, a); };
-  std::fprintf(stderr, "[churn] frames %llu arena resets %llu invalidations %llu blocks killed %llu translations %llu | code-page stores changed-but-no-block %llu\n",
+  auto pk = [out](u64 n, const Key& k) { std::fprintf(out, "   %10llu  pc %08x %s arm%d\n", (unsigned long long)n, k.pc, k.dma ? "DMA" : "cpu", k.cpu); };
+  auto pa = [out](u64 n, u32 a) { std::fprintf(out, "   %10llu  %08x\n", (unsigned long long)n, a); };
+  std::fprintf(out, "[churn] frames %llu arena resets %llu invalidations %llu blocks killed %llu translations %llu | code-page stores changed-but-no-block %llu\n",
                (unsigned long long)frames_seen, (unsigned long long)resets, (unsigned long long)inval, (unsigned long long)killed, (unsigned long long)trans,
                (unsigned long long)range_miss);
   if (prof::census)
-    std::fprintf(stderr, "[churn] code-page stores: silent %llu changed %llu\n",
+    std::fprintf(out, "[churn] code-page stores: silent %llu changed %llu\n",
                  (unsigned long long)mem::code_store_stats.silent, (unsigned long long)mem::code_store_stats.changed);
-  std::fprintf(stderr, "[churn] retimes %llu (%.2f/frame) blocks killed by retimes %llu (%.1f/frame)\n",
+  std::fprintf(out, "[churn] retimes %llu (%.2f/frame) blocks killed by retimes %llu (%.1f/frame)\n",
                (unsigned long long)retime_calls, frames_seen ? static_cast<double>(retime_calls) / static_cast<double>(frames_seen) : 0.0,
                (unsigned long long)retime_killed, frames_seen ? static_cast<double>(retime_killed) / static_cast<double>(frames_seen) : 0.0);
   top(writers, "writers (pc of the store / DMA start)", 15, pk);
   top(victims_by_page, "invalidated guest pages (2 KB)", 15, pa);
   top(retrans, "retranslated block pcs", 20, pa);
-  auto ps = [](u64 n, u64 k) { std::fprintf(stderr, "   %10llu  block %08x <- store at %08x\n", (unsigned long long)n, static_cast<u32>(k >> 32), static_cast<u32>(k)); };
+  auto ps = [out](u64 n, u64 k) { std::fprintf(out, "   %10llu  block %08x <- store at %08x\n", (unsigned long long)n, static_cast<u32>(k >> 32), static_cast<u32>(k)); };
   top(store_sites, "store address per victim block", 12, ps);
-  auto pr = [](u64 n, u32 k) { std::fprintf(stderr, "   %10llu  arm%d region %02x\n", (unsigned long long)n, (k >> 8) ? 7 : 9, k & 0xFF); };
+  auto pr = [out](u64 n, u32 k) { std::fprintf(out, "   %10llu  arm%d region %02x\n", (unsigned long long)n, (k >> 8) ? 7 : 9, k & 0xFF); };
   top(by_region, "translations by cpu and region", 12, pr);
-  std::fprintf(stderr, "[churn] revive: ok %llu, no parked %llu, stamp %llu, span %llu, len %llu, bytes differ %llu\n", (unsigned long long)revive_ok,
+  std::fprintf(out, "[churn] revive: ok %llu, no parked %llu, stamp %llu, span %llu, len %llu, bytes differ %llu\n", (unsigned long long)revive_ok,
                (unsigned long long)revive_none, (unsigned long long)revive_stamp, (unsigned long long)revive_span, (unsigned long long)revive_len, (unsigned long long)revive_bytes);
-  auto pf = [](u64 n, u64 f) { std::fprintf(stderr, "   %10llu  frame %llu (%llu re)\n",
+  auto pf = [out](u64 n, u64 f) { std::fprintf(out, "   %10llu  frame %llu (%llu re)\n",
       (unsigned long long)n, (unsigned long long)f, (unsigned long long)retrans_by_frame[f]); };
   top(trans_by_frame, "translation frames", 20, pf);
   if (lead_n) {
     static const char* const lb[6] = {"<0.1ms", "0.1-1ms", "1-4ms", "4-16ms", "16-64ms", ">64ms"};
-    std::fprintf(stderr, "[churn] retranslate lead time (page's last kill -> translate, upper bound), %llu samples, mean %.1f ms:\n",
+    std::fprintf(out, "[churn] retranslate lead time (page's last kill -> translate, upper bound), %llu samples, mean %.1f ms:\n",
                  (unsigned long long)lead_n, static_cast<double>(lead_sum) / static_cast<double>(lead_n) / 1120380.0 * 16.7);
-    for (int i = 0; i < 6; ++i) std::fprintf(stderr, "   %-8s %10llu\n", lb[i], (unsigned long long)lead_hist[i]);
+    for (int i = 0; i < 6; ++i) std::fprintf(out, "   %-8s %10llu\n", lb[i], (unsigned long long)lead_hist[i]);
   }
 }
 }  // namespace churn
@@ -191,7 +191,7 @@ void on_timing_changed(CpuContext& cpu) {
   if (!cpu.jit) return;
   JitCpu& jc = *static_cast<JitCpu*>(cpu.jit);
   mem::Timing& t = cpu.nds->bus.timing();
-  if (churn::on()) { static bool reg = (std::atexit(churn::report), true); (void)reg; }
+  if (churn::on()) { static bool reg = (std::atexit([] { churn::report(stderr); }), true); (void)reg; }
   u64 killed = 0;
   if (t.retime_pending()) {
     for (Block* b : jc.all_blocks) {
@@ -463,7 +463,7 @@ void invalidate_host_range(const u8* host_page, const u8* lo, const u8* hi) {
 // Victims are already unlinked from host_page's list.
 static void invalidate_blocks(const u8* host_page, std::vector<Block*> victims) {
   if (churn::on()) {
-    static bool reg = (std::atexit(churn::report), true); (void)reg;
+    static bool reg = (std::atexit([] { churn::report(stderr); }), true); (void)reg;
     CpuContext* ctx = g_rt.cpus[0].ctx ? g_rt.cpus[0].ctx : g_rt.cpus[1].ctx;
     const CpuContext* run = ctx->nds->sched.running();
     const bool dma = ctx->nds->sched.in_dma();
@@ -847,6 +847,8 @@ DensitySlot* density_new_slot() {
   r.density_slots.emplace_back();
   return &r.density_slots.back();
 }
+
+void churn_report(std::FILE* out) { if (churn::on()) churn::report(out); }
 
 void report(std::FILE* out) {
   const Stats& s = g_rt.stats;

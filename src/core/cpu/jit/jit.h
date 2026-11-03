@@ -63,5 +63,7 @@ void density_reset();
 const Stats& stats();
 // Print the counters (and, with DS_JIT_HIST=1, the hottest fallback sites).
 void report(std::FILE* out);
+// With DS_JIT_CHURN set, print invalidation and retranslation sources; otherwise nothing.
+void churn_report(std::FILE* out);
 
 } // namespace ds::jit

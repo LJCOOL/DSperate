@@ -4,7 +4,7 @@ import os
 import pathlib
 import subprocess
 import sys
-binary = str(pathlib.Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else str(pathlib.Path(__file__).resolve().parents[1] / 'src/runner/dsperate/build/host/dsperate_rasterization_test')
+binary = str(pathlib.Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else str(pathlib.Path(__file__).resolve().parents[1] / 'build/host/dsperate_rasterization_test')
 for workers in ['0','1','2','3']:
  for fused in ['0','1']:
   subprocess.run([binary],env=dict(os.environ,DS_R3D_THREADS=workers,DS_R3D_FUSED=fused),check=True)

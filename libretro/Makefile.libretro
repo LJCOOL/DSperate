@@ -1,0 +1,253 @@
+ARGON_ROOT ?= $(abspath ../../..)
+DS_ROOT ?= $(ARGON_ROOT)/vendor/cores/dsperate
+DSPERATE_JIT ?= 1
+DSPERATE_R3D_THREADS_DEFAULT ?= 1
+DSPERATE_2D_THREAD_DEFAULT ?= 1
+# Production builds use ThinLTO; profile-guided optimization remains optional.
+DSPERATE_LTO ?= 1
+DSPERATE_PGO ?= off
+DSPERATE_PROFILE_RUNTIME ?=
+DSPERATE_PROFILE ?=
+PERF_FLAGS :=
+ifeq ($(DSPERATE_LTO),1)
+  PERF_FLAGS += -flto=thin
+else ifneq ($(DSPERATE_LTO),0)
+  $(error DSPERATE_LTO must be 0 or 1)
+endif
+ifeq ($(DSPERATE_PGO),generate)
+  ifeq ($(strip $(DSPERATE_PROFILE_RUNTIME)),)
+    $(error DSPERATE_PROFILE_RUNTIME is required for PGO generation with Zig)
+  endif
+  PERF_FLAGS += -fprofile-instr-generate
+  PERF_LINK_FLAGS += -Wl,-u,__llvm_profile_runtime $(DSPERATE_PROFILE_RUNTIME)
+else ifeq ($(DSPERATE_PGO),use)
+  ifeq ($(strip $(DSPERATE_PROFILE)),)
+    $(error DSPERATE_PROFILE is required for DSPERATE_PGO=use)
+  endif
+  PERF_FLAGS += -fprofile-instr-use=$(DSPERATE_PROFILE) -Werror=profile-instr-out-of-date -Werror=profile-instr-unprofiled
+else ifneq ($(DSPERATE_PGO),off)
+  $(error DSPERATE_PGO must be off, generate, or use)
+endif
+
+CXX ?= c++
+CC ?= cc
+AR ?= ar
+HOST_CXX ?= zig c++
+
+CPPFLAGS += -I$(DS_ROOT)/src -I$(ARGON_ROOT)/vendor/libretro-common/include
+CPPFLAGS += -DDSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)
+CPPFLAGS += -DDSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)
+CPPFLAGS += -DDSPERATE_DSI_FONT_DIR=\"$(abspath $(DS_ROOT)/src/core/io/dsi_font)\"
+CXXFLAGS += -std=c++17 -fPIC
+CFLAGS += -fPIC
+CXXFLAGS += $(CFLAGS) $(PERF_FLAGS)
+LDFLAGS += -pthread
+
+ifeq ($(DSPERATE_JIT),1)
+  CPPFLAGS += -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1
+endif
+ifeq ($(DSPERATE_NEON),1)
+  CPPFLAGS += -DDSPERATE_NEON=1
+endif
+ifeq ($(DSPERATE_HOST_ARM32),1)
+  CPPFLAGS += -DDSPERATE_HOST_ARM32=1
+endif
+ifeq ($(DSPERATE_A32_SUBSET),1)
+  CPPFLAGS += -DDS_A32_SUBSET=1
+endif
+
+CORE_CPP_SOURCES := \
+  nds.cpp nds_dsi.cpp crypto/sha1.cpp bios/freebios_data.cpp \
+  bios/firmware_gen.cpp profile.cpp handoff_stats.cpp host_cores.cpp \
+  pc_sampler.cpp mem/page_table.cpp mem/fastmem_census.cpp mem/fastmem.cpp \
+  mem/bus.cpp mem/timing.cpp dma/dma.cpp dma/ndma.cpp \
+  cart/cart.cpp cart/rom_source.cpp cart/zip.cpp cart/zip_cache.cpp \
+  cheat/ar_engine.cpp cheat/database.cpp sched/scheduler.cpp cpu/cpu.cpp \
+  cpu/cp15.cpp cpu/idle_loop.cpp cpu/wait_loop.cpp cpu/interp/interp.cpp \
+  cpu/interp/interp_arm.cpp cpu/interp/interp_thumb.cpp gpu/worker_config.cpp gpu/gpu.cpp \
+  gpu/engine2d.cpp gpu/engine2d_regs.cpp gpu/vram_map.cpp gpu/gpu3d.cpp \
+  gpu/render3d.cpp gpu/texcache.cpp gpu/kernels_ref.cpp spu/spu.cpp \
+  input/input_log.cpp io/io.cpp io/wifi.cpp io/dsi_aes.cpp \
+  io/dsi_dsp.cpp io/dsi_camera.cpp io/dsi_sd.cpp io/dsi_nand_fs.cpp \
+  io/dsi_nand_persist.cpp io/dsi_title_install.cpp io/dsi_nand_launch.cpp io/dsi_nand_synth.cpp \
+  io/dsi_sd_card.cpp io/dsi_font.cpp io/dsi_nwifi.cpp gpu/vk/vk_device.cpp \
+  gpu/vk/vk_lean.cpp
+
+HOST_CPP_SOURCES := $(CORE_CPP_SOURCES)
+
+CORE_C_SOURCES := \
+  crypto/aes.c cart/miniz/miniz_tinfl.c cart/miniz/miniz_tdef.c cart/miniz/miniz.c gpu/pow_compat.c
+
+ifeq ($(DSPERATE_JIT),1)
+  CORE_CPP_SOURCES += cpu/jit/runtime.cpp cpu/jit/bios_sha1.cpp cpu/jit/a32/stubs.cpp cpu/jit/a32/translate.cpp
+endif
+ifeq ($(DSPERATE_NEON),1)
+  CORE_CPP_SOURCES += gpu/kernels_neon.cpp
+endif
+
+CORE_OBJECTS := $(CORE_CPP_SOURCES:%.cpp=build/core/%.o) \
+  $(CORE_C_SOURCES:%.c=build/core/%.o)
+HOST_OBJECTS := $(HOST_CPP_SOURCES:%.cpp=build/host/core/%.o) \
+  $(CORE_C_SOURCES:%.c=build/host/core/%.o)
+
+ADAPTER_CPP_SOURCES ?= libretro.cpp compositor.cpp input.cpp jit_lifecycle.cpp profiling.cpp frame_skip.cpp
+ADAPTER_CPP_SOURCES := $(wildcard $(ADAPTER_CPP_SOURCES))
+ADAPTER_OBJECTS := $(ADAPTER_CPP_SOURCES:%.cpp=build/adapter/%.o)
+
+HOST_CPPFLAGS ?= $(filter-out -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1 -DDSPERATE_NEON=1 -DDSPERATE_HOST_ARM32=1 -DDS_A32_SUBSET=1,$(CPPFLAGS))
+HOST_CPPFLAGS += -DDSPERATE_JIT=0 -DDSPERATE_NEON=0
+HOST_CXXFLAGS ?= $(filter-out $(PERF_FLAGS),$(CXXFLAGS))
+HOST_CXXFLAGS += -fno-sanitize=undefined
+HOST_TEST_CPP_SOURCES := adapter_test.cpp compositor.cpp input.cpp
+HOST_TEST_OBJECTS := $(HOST_TEST_CPP_SOURCES:%.cpp=build/host/test/%.o)
+HOST_TEST_CPPFLAGS := $(HOST_CPPFLAGS) -I. -DDSPERATE_TRANSLATORS_ONLY
+HOST_JIT_LIFECYCLE_CPP_SOURCES := jit_lifecycle_test.cpp jit_lifecycle.cpp
+HOST_JIT_LIFECYCLE_OBJECTS := $(HOST_JIT_LIFECYCLE_CPP_SOURCES:%.cpp=build/host/jit-lifecycle/%.o)
+HOST_JIT_LIFECYCLE_CPPFLAGS := $(HOST_CPPFLAGS) -I.
+HOST_SMOKE_CPP_SOURCES := adapter_test.cpp compositor.cpp input.cpp libretro.cpp jit_lifecycle.cpp profiling.cpp frame_skip.cpp
+HOST_SMOKE_OBJECTS := $(HOST_SMOKE_CPP_SOURCES:%.cpp=build/host/smoke/%.o)
+HOST_SMOKE_CPPFLAGS := $(HOST_CPPFLAGS) -I.
+
+CORE_CONFIG_STAMP := build/core/.config.stamp
+HOST_CONFIG_STAMP := build/host/.config.stamp
+
+.PHONY: core shared host-test host-jit-lifecycle host-profile host-profile-adapter host-smoke clean
+
+build/libdsperate_core.a: $(CORE_OBJECTS)
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+
+core: build/libdsperate_core.a
+
+build/host/libdsperate_core.a: $(HOST_OBJECTS)
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+
+host-test: build/host/libdsperate_core.a build/host/dsperate_adapter_test host-jit-lifecycle host-profile host-profile-adapter host-frame-skip
+	./build/host/dsperate_adapter_test
+
+build/host/dsperate_adapter_test: $(HOST_TEST_OBJECTS) build/host/libdsperate_core.a
+	$(HOST_CXX) $(HOST_CXXFLAGS) -o $@ $^ $(LDFLAGS)
+
+host-profile-adapter: build/host/dsperate_profiling_adapter_test
+	./build/host/dsperate_profiling_adapter_test
+
+build/host/dsperate_profiling_adapter_test: build/host/smoke/profiling_adapter_test.o $(filter-out build/host/smoke/adapter_test.o,$(HOST_SMOKE_OBJECTS)) build/host/libdsperate_core.a
+	$(HOST_CXX) $(HOST_CXXFLAGS) -o $@ $^ $(LDFLAGS)
+
+host-profile: build/host/dsperate_profiling_test
+	./build/host/dsperate_profiling_test
+
+build/host/dsperate_profiling_test: profiling_test.cpp profiling.cpp profiling.h jit_lifecycle.cpp build/host/libdsperate_core.a
+	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) -I. -o $@ profiling_test.cpp profiling.cpp jit_lifecycle.cpp build/host/libdsperate_core.a $(LDFLAGS)
+
+host-jit-lifecycle: build/host/libdsperate_core.a build/host/dsperate_jit_lifecycle_test
+	./build/host/dsperate_jit_lifecycle_test
+
+build/host/dsperate_jit_lifecycle_test: $(HOST_JIT_LIFECYCLE_OBJECTS) build/host/libdsperate_core.a
+	$(HOST_CXX) $(HOST_CXXFLAGS) -o $@ $^ $(LDFLAGS)
+
+dsperate_libretro.so: exports.map build/libdsperate_core.a $(ADAPTER_OBJECTS) $(if $(filter generate,$(DSPERATE_PGO)),$(DSPERATE_PROFILE_RUNTIME),)
+	@mkdir -p $(dir $@)
+	$(CXX) -shared -Wl,--no-undefined -Wl,--version-script=exports.map -o dsperate_libretro.so $(ADAPTER_OBJECTS) build/libdsperate_core.a $(LDFLAGS) $(PERF_FLAGS) $(PERF_LINK_FLAGS)
+
+shared: $(if $(ADAPTER_OBJECTS),dsperate_libretro.so,)
+
+host-smoke: build/host/libdsperate_core.a build/host/dsperate_adapter_smoke
+	DSPERATE_TEST_ROM="$(DSPERATE_TEST_ROM)" ./build/host/dsperate_adapter_smoke
+
+build/host/dsperate_adapter_smoke: $(HOST_SMOKE_OBJECTS) build/host/libdsperate_core.a
+	$(HOST_CXX) $(HOST_CXXFLAGS) -std=c++17 -o $@ $^ $(LDFLAGS)
+
+build/core/%.o: $(DS_ROOT)/src/core/%.cpp $(CORE_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+
+build/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c $(CORE_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(PERF_FLAGS) $(MINIZ_$(notdir $*)_FLAGS) -c $< -o $@
+
+build/host/core/%.o: $(DS_ROOT)/src/core/%.cpp $(HOST_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) -c $< -o $@
+
+build/host/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c $(HOST_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CPPFLAGS) $(CFLAGS) $(MINIZ_$(notdir $*)_FLAGS) -c $< -o $@
+
+build/core/%.o: $(DS_ROOT)/src/core/%.c $(CORE_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(PERF_FLAGS) -c $< -o $@
+
+build/host/core/%.o: $(DS_ROOT)/src/core/%.c $(HOST_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CPPFLAGS) $(CFLAGS) -fno-lto -c $< -o $@
+
+build/host/test/%.o: %.cpp $(HOST_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(HOST_CXX) $(HOST_TEST_CPPFLAGS) $(HOST_CXXFLAGS) -c $< -o $@
+
+build/host/jit-lifecycle/%.o: %.cpp $(HOST_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(HOST_CXX) $(HOST_JIT_LIFECYCLE_CPPFLAGS) $(HOST_CXXFLAGS) -c $< -o $@
+
+build/host/smoke/%.o: %.cpp $(HOST_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(HOST_CXX) $(HOST_SMOKE_CPPFLAGS) $(HOST_CXXFLAGS) -std=c++17 -c $< -o $@
+
+build/adapter/%.o: %.cpp $(CORE_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+
+MINIZ_miniz_tinfl_FLAGS := -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
+MINIZ_miniz_tdef_FLAGS := -DMINIZ_NO_INFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
+MINIZ_miniz_FLAGS := -DMINIZ_NO_ZLIB_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
+
+.PHONY: FORCE
+
+FORCE:
+
+$(CORE_CONFIG_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' 'CC=$(CC)' 'CXX=$(CXX)' 'AR=$(AR)' 'CPPFLAGS=$(CPPFLAGS)' 'CFLAGS=$(CFLAGS)' 'CXXFLAGS=$(CXXFLAGS)' 'LDFLAGS=$(LDFLAGS)' 'PERF_LINK_FLAGS=$(PERF_LINK_FLAGS)' 'DSPERATE_JIT=$(DSPERATE_JIT)' 'DSPERATE_NEON=$(DSPERATE_NEON)' 'DSPERATE_HOST_ARM32=$(DSPERATE_HOST_ARM32)' 'DSPERATE_A32_SUBSET=$(DSPERATE_A32_SUBSET)' 'DSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)' 'DSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)' > $@.tmp
+	@if test -r $@ && cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+
+$(HOST_CONFIG_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' 'CC=$(CC)' 'HOST_CXX=$(HOST_CXX)' 'AR=$(AR)' 'HOST_CPPFLAGS=$(HOST_CPPFLAGS)' 'CFLAGS=$(CFLAGS)' 'HOST_CXXFLAGS=$(HOST_CXXFLAGS)' 'LDFLAGS=$(LDFLAGS)' 'DSPERATE_JIT=0' 'DSPERATE_NEON=0' 'DSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)' 'DSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)' > $@.tmp
+	@if test -r $@ && cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+
+clean:
+	rm -rf build dsperate_libretro.so
+
+.PHONY: host-frame-skip
+host-frame-skip: build/host/dsperate_frame_skip_test
+	./build/host/dsperate_frame_skip_test
+build/host/dsperate_frame_skip_test: frame_skip_test.cpp frame_skip.cpp frame_skip.h
+	@mkdir -p $(dir $@)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -I. -o $@ frame_skip_test.cpp frame_skip.cpp
+
+.PHONY: host-raster
+host-test: host-raster
+host-raster: build/host/dsperate_rasterization_test build/host/dsperate_gpu3d_test build/host/dsperate_kernels_test
+	DS_R3D_THREADS=0 ./build/host/dsperate_rasterization_test
+	DS_R3D_THREADS=1 ./build/host/dsperate_rasterization_test
+	DS_R3D_THREADS=1 DS_R3D_BINS=1 ./build/host/dsperate_rasterization_test
+	DS_R3D_THREADS=1 DS_R3D_BINS=2 ./build/host/dsperate_rasterization_test
+	DS_R3D_THREADS=1 DS_R3D_BINS=4 ./build/host/dsperate_rasterization_test
+	DS_R3D_THREADS=2 DS_R3D_BINS=1 ./build/host/dsperate_rasterization_test
+	DS_R3D_THREADS=2 ./build/host/dsperate_rasterization_test
+	DS_R3D_THREADS=3 ./build/host/dsperate_rasterization_test
+	./build/host/dsperate_gpu3d_test
+	./build/host/dsperate_kernels_test
+build/host/dsperate_rasterization_test: rasterization_test.cpp build/host/libdsperate_core.a
+	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) -I. -o $@ rasterization_test.cpp build/host/libdsperate_core.a $(LDFLAGS)
+build/host/dsperate_gpu3d_test: $(DS_ROOT)/tests/gpu3d_test.cpp build/host/libdsperate_core.a
+	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) -o $@ $(DS_ROOT)/tests/gpu3d_test.cpp build/host/libdsperate_core.a $(LDFLAGS)
+
+build/host/dsperate_kernels_test: $(DS_ROOT)/tests/kernels_test.cpp build/host/libdsperate_core.a
+	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) -o $@ $(DS_ROOT)/tests/kernels_test.cpp build/host/libdsperate_core.a $(LDFLAGS)
+
+.PHONY: host-raster-equivalence
+host-raster-equivalence: build/host/dsperate_rasterization_test
+	python3 $(ARGON_ROOT)/tools/check_dsperate_fused_shade.py $(abspath build/host/dsperate_rasterization_test)

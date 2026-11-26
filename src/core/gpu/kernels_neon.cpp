@@ -1491,7 +1491,11 @@ static u32 depth_candidates_m(const s32* z, const u32* dstz, const u32* dstattr,
     } else { v = vandq_u32(ok, one); (void)two; (void)under_off; }
     const uint16x4_t v16 = vmovn_u32(v);
     const uint8x8_t v8 = vmovn_u16(vcombine_u16(v16, v16));
-    vst1_lane_u32(reinterpret_cast<u32*>(pass + i), vreinterpret_u32_u8(v8), 0);
+    // The byte plane can start at an unaligned batch offset on ARMv7.
+    pass[i + 0] = vget_lane_u8(v8, 0);
+    pass[i + 1] = vget_lane_u8(v8, 1);
+    pass[i + 2] = vget_lane_u8(v8, 2);
+    pass[i + 3] = vget_lane_u8(v8, 3);
     any = vorrq_u32(any, v);
   }
   if (compat::maxv_u32(any) == 0) return 0;
@@ -1536,7 +1540,11 @@ static u32 depth_candidates_shadow_m(const s32* z, const u32* dstz, const u32* d
     }
     const uint16x4_t v16 = vmovn_u32(v);
     const uint8x8_t v8 = vmovn_u16(vcombine_u16(v16, v16));
-    vst1_lane_u32(reinterpret_cast<u32*>(pass + i), vreinterpret_u32_u8(v8), 0);
+    // The byte plane can start at an unaligned batch offset on ARMv7.
+    pass[i + 0] = vget_lane_u8(v8, 0);
+    pass[i + 1] = vget_lane_u8(v8, 1);
+    pass[i + 2] = vget_lane_u8(v8, 2);
+    pass[i + 3] = vget_lane_u8(v8, 3);
     any = vorrq_u32(any, v);
   }
   if (compat::maxv_u32(any) == 0) return 0;

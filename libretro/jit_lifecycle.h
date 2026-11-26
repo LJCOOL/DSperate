@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <cstdint>
 
 namespace ds {
 struct NDS;
@@ -16,6 +17,14 @@ struct JitHooks {
 };
 
 JitHooks productionJitHooks();
+
+struct JitEntryCounts {
+  std::uint64_t arm9;
+  std::uint64_t arm7;
+};
+
+JitEntryCounts operator-(JitEntryCounts after, JitEntryCounts before) noexcept;
+JitEntryCounts jitEntryCounts() noexcept;
 
 class JitNdsOwner {
 public:

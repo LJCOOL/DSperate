@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <memory>
@@ -40,6 +41,10 @@ struct Session {
   bool benchmark_complete = false;
   dsperate_adapter::JitBenchmarkWindow benchmark_window;
   dsperate_adapter::JitEntryCounts benchmark_baseline{};
+  // State built by retro_serialize_size, reused by the following retro_serialize.
+  std::vector<std::uint8_t> state_cache;
+  bool state_cache_valid = false;
+  std::size_t state_size_hint = 0;
 };
 
 std::unique_ptr<Session> session;
@@ -91,6 +96,17 @@ void destroySession() noexcept {
         "ds_skip: requested=%llu accepted=%llu refused=%llu recovery_withheld=%llu",
         stats.requested, stats.accepted, stats.refused, stats.recovery_withheld);
     logInfo(line);
+    // Peak and current resident memory show how close a session ran to the device limit.
+    if (std::FILE* status = std::fopen("/proc/self/status", "r")) {
+      char row[128];
+      while (std::fgets(row, sizeof(row), status) != nullptr) {
+        if (std::strncmp(row, "VmHWM:", 6) != 0 && std::strncmp(row, "VmRSS:", 6) != 0) continue;
+        row[std::strcspn(row, "\n")] = '\0';
+        std::snprintf(line, sizeof(line), "ds_memory: %s", row);
+        logInfo(line);
+      }
+      std::fclose(status);
+    }
   }
   if (session != nullptr && session->benchmark_complete) {
     const dsperate_adapter::JitEntryCounts delta =
@@ -193,13 +209,22 @@ bool serializeState(std::vector<std::uint8_t>& bytes) {
   if (session == nullptr || !session->nds || session->nds->cart == nullptr) return false;
 
   ds::state::Writer writer;
+  // Reserving the expected size avoids the vector's doubling copies.
+  if (session->state_size_hint != 0) writer.data().reserve(session->state_size_hint + (64u << 10));
   std::string error;
   if (!session->nds->save_state(writer, error)) {
     logError(error.c_str());
     return false;
   }
   bytes = std::move(writer.data());
+  session->state_size_hint = bytes.size();
   return true;
+}
+
+void dropStateCache() noexcept {
+  if (session == nullptr) return;
+  session->state_cache_valid = false;
+  std::vector<std::uint8_t>().swap(session->state_cache);
 }
 
 bool rebuildSession(const std::vector<std::uint8_t>& saved_sram, std::string& error) {
@@ -460,6 +485,7 @@ void retro_unload_game() {
 void retro_run() {
   try {
     if (session == nullptr || !session->nds) return;
+    if (session->state_cache_valid) dropStateCache();
 
     unsigned av_mask = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO;
     if (environment_callback == nullptr ||
@@ -554,8 +580,10 @@ void retro_set_controller_port_device(unsigned, unsigned) {
 
 std::size_t retro_serialize_size() {
   try {
-    std::vector<std::uint8_t> bytes;
-    return serializeState(bytes) ? bytes.size() : 0;
+    dropStateCache();
+    if (session == nullptr || !serializeState(session->state_cache)) return 0;
+    session->state_cache_valid = true;
+    return session->state_cache.size();
   } catch (const std::exception& exception) {
     logError(exception.what());
     return 0;
@@ -567,11 +595,15 @@ std::size_t retro_serialize_size() {
 
 bool retro_serialize(void* data, std::size_t size) {
   try {
-    if (data == nullptr) return false;
-    std::vector<std::uint8_t> bytes;
-    if (!serializeState(bytes) || size < bytes.size()) return false;
-    std::copy(bytes.begin(), bytes.end(), static_cast<std::uint8_t*>(data));
-    return true;
+    if (data == nullptr || session == nullptr) return false;
+    if (!session->state_cache_valid) {
+      dropStateCache();
+      if (!serializeState(session->state_cache)) return false;
+    }
+    const bool fits = size >= session->state_cache.size();
+    if (fits) std::copy(session->state_cache.begin(), session->state_cache.end(), static_cast<std::uint8_t*>(data));
+    dropStateCache();
+    return fits;
   } catch (const std::exception& exception) {
     logError(exception.what());
     return false;
@@ -584,6 +616,8 @@ bool retro_serialize(void* data, std::size_t size) {
 bool retro_unserialize(const void* data, std::size_t size) {
   try {
     if (session == nullptr || !session->nds || session->nds->cart == nullptr) return false;
+    dropStateCache();
+    session->state_size_hint = size;
     const std::vector<std::uint8_t> saved_sram = session->nds->cart->sram();
     std::string state_error;
     bool loaded = false;

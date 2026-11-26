@@ -43,6 +43,22 @@ void detachProductionJit(ds::NDS&) {}
 
 } // namespace
 
+JitEntryCounts operator-(JitEntryCounts after, JitEntryCounts before) noexcept {
+  return {
+      after.arm9 >= before.arm9 ? after.arm9 - before.arm9 : 0,
+      after.arm7 >= before.arm7 ? after.arm7 - before.arm7 : 0,
+  };
+}
+
+JitEntryCounts jitEntryCounts() noexcept {
+#if DSPERATE_JIT
+  const ds::jit::Stats& stats = ds::jit::stats();
+  return {stats.entries_arm9, stats.entries_arm7};
+#else
+  return {0, 0};
+#endif
+}
+
 JitHooks productionJitHooks() {
 #if DSPERATE_JIT
   return {true, attachProductionJit, detachProductionJit};

@@ -200,6 +200,25 @@ void entryCountsUseSaturatingDeltas() {
   assert(reset_delta.arm7 == 2);
 }
 
+void benchmarkWindowUsesSessionRelativeFrames() {
+  dsperate_adapter::JitBenchmarkWindow window;
+  for (std::uint64_t frame = 1; frame < dsperate_adapter::JitBenchmarkWindow::warmup_frames; ++frame) {
+    assert(window.recordFrame() == dsperate_adapter::BenchmarkWindowEvent::none);
+  }
+  assert(window.recordFrame() == dsperate_adapter::BenchmarkWindowEvent::warmup_complete);
+  assert(window.frameCount() == dsperate_adapter::JitBenchmarkWindow::warmup_frames);
+
+  // A restored NDS state may carry any absolute core frame count; this window
+  // remains anchored to the session's own retro_run calls.
+  for (std::uint64_t frame = 1; frame < dsperate_adapter::JitBenchmarkWindow::measured_frames; ++frame) {
+    assert(window.recordFrame() == dsperate_adapter::BenchmarkWindowEvent::none);
+  }
+  assert(window.recordFrame() == dsperate_adapter::BenchmarkWindowEvent::complete);
+  assert(window.frameCount() == dsperate_adapter::JitBenchmarkWindow::warmup_frames +
+                                 dsperate_adapter::JitBenchmarkWindow::measured_frames);
+  assert(window.recordFrame() == dsperate_adapter::BenchmarkWindowEvent::none);
+}
+
 } // namespace
 
 int main() {
@@ -209,4 +228,5 @@ int main() {
   throwingAttachDetachesBeforeRethrow();
   detachFailureTerminatesBeforeDestruction();
   entryCountsUseSaturatingDeltas();
+  benchmarkWindowUsesSessionRelativeFrames();
 }

@@ -7,6 +7,8 @@
 #endif
 
 #include <exception>
+#include <cerrno>
+#include <cstring>
 #include <utility>
 
 namespace dsperate_adapter {
@@ -93,9 +95,15 @@ bool JitNdsOwner::publish(std::unique_ptr<ds::NDS> next, std::string& error) {
   }
 
   try {
+    errno = 0;
     if (!hooks_.attach(*next, true, true)) {
+      const int attach_errno = errno;
       detachOrTerminate(hooks_, *next);
       error = "DSperate JIT attachment failed for ARM9 and ARM7";
+      if (attach_errno != 0) {
+        error += ": code arena mmap failed (errno=" + std::to_string(attach_errno) +
+                 ": " + std::strerror(attach_errno) + ")";
+      }
       return false;
     }
   } catch (...) {

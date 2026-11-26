@@ -35,6 +35,7 @@ std::size_t retro_get_memory_size(unsigned);
 
 static bool smoke_pixel_format_requested;
 static bool smoke_pixel_format_accepted;
+static bool smoke_accept_pixel_format = true;
 
 static bool smokeEnvironment(unsigned cmd, void* data) {
   if (cmd == RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY) {
@@ -44,7 +45,7 @@ static bool smokeEnvironment(unsigned cmd, void* data) {
   if (cmd == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT) {
     const auto format = *static_cast<retro_pixel_format*>(data);
     smoke_pixel_format_requested = true;
-    smoke_pixel_format_accepted = format == RETRO_PIXEL_FORMAT_XRGB8888;
+    smoke_pixel_format_accepted = smoke_accept_pixel_format && format == RETRO_PIXEL_FORMAT_XRGB8888;
     return smoke_pixel_format_accepted;
   }
   return false;
@@ -132,8 +133,21 @@ int main() {
   retro_set_audio_sample_batch(smokeAudioBatch);
   retro_set_input_poll(smokeInputPoll);
   retro_set_input_state(smokeInputState);
+  smoke_pixel_format_requested = false;
+  smoke_pixel_format_accepted = false;
   retro_init();
+  assert(!smoke_pixel_format_requested);
+  retro_get_system_av_info(&av_info);
   assert(smoke_pixel_format_requested);
+  assert(smoke_pixel_format_accepted);
+
+  smoke_accept_pixel_format = false;
+  smoke_pixel_format_requested = false;
+  retro_get_system_av_info(&av_info);
+  assert(smoke_pixel_format_requested);
+  assert(!smoke_pixel_format_accepted);
+  smoke_accept_pixel_format = true;
+  retro_get_system_av_info(&av_info);
   assert(smoke_pixel_format_accepted);
 
   const retro_game_info invalid_game{"/tmp/argon-invalid-dsperate-rom.nds", nullptr, 0, nullptr};
@@ -152,6 +166,16 @@ int main() {
     assert(smoke_video_height == 384);
     assert(smoke_video_pitch >= 2048);
     assert(smoke_audio_called);
+
+    smoke_accept_pixel_format = false;
+    retro_get_system_av_info(&av_info);
+    smoke_video_frames = 0;
+    smoke_audio_called = false;
+    retro_run();
+    assert(smoke_video_frames == 0);
+    assert(smoke_audio_called);
+    smoke_accept_pixel_format = true;
+    retro_get_system_av_info(&av_info);
 
     void* memory = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
     const std::size_t memory_size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);

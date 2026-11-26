@@ -3,16 +3,23 @@
 #include "core/nds.h"
 
 #include <cassert>
+#include <csignal>
 #include <cstdlib>
+#include <exception>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
 
 std::vector<std::string> events;
 bool fail_next_attach = false;
+bool throw_on_attach = false;
+bool throw_on_detach = false;
 ds::NDS* tracked_nds = nullptr;
 bool tracked_nds_destroyed = false;
 bool detach_saw_live_nds = false;
@@ -55,6 +62,7 @@ bool fakeAttach(ds::NDS& nds, bool arm9, bool arm7) {
   events.emplace_back("attach");
   tracked_nds = &nds;
   tracked_nds_destroyed = false;
+  if (throw_on_attach) throw std::runtime_error("attach failed");
   if (fail_next_attach) {
     fail_next_attach = false;
     return false;
@@ -66,10 +74,15 @@ void fakeDetach(ds::NDS& nds) {
   events.emplace_back("detach");
   assert(&nds == tracked_nds);
   detach_saw_live_nds = !tracked_nds_destroyed;
+  if (throw_on_detach) throw std::runtime_error("detach failed");
 }
 
 dsperate_adapter::JitHooks fakeHooks() {
   return {true, fakeAttach, fakeDetach};
+}
+
+void abortOnTerminate() noexcept {
+  std::abort();
 }
 
 void failedAttachmentDetachesBeforeDestruction() {
@@ -124,10 +137,61 @@ void destructorDetachesWhileNdsIsAlive() {
   assert(tracked_nds_destroyed);
 }
 
+void throwingAttachDetachesBeforeRethrow() {
+  events.clear();
+  fail_next_attach = false;
+  throw_on_attach = true;
+  throw_on_detach = false;
+  tracked_nds = nullptr;
+  tracked_nds_destroyed = false;
+  std::string error;
+  bool threw = false;
+
+  {
+    dsperate_adapter::JitNdsOwner owner(fakeHooks());
+    try {
+      owner.publish(std::make_unique<ds::NDS>(), error);
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    assert(owner.get() == nullptr);
+  }
+
+  assert(threw);
+  assert(events == std::vector<std::string>({"attach", "detach"}));
+  throw_on_attach = false;
+}
+
+void detachFailureTerminatesBeforeDestruction() {
+  const pid_t child = fork();
+  assert(child >= 0);
+  if (child == 0) {
+    std::set_terminate(abortOnTerminate);
+    events.clear();
+    fail_next_attach = false;
+    throw_on_attach = false;
+    throw_on_detach = true;
+    tracked_nds = nullptr;
+    tracked_nds_destroyed = false;
+    std::string error;
+    dsperate_adapter::JitNdsOwner owner(fakeHooks());
+    assert(owner.publish(std::make_unique<ds::NDS>(), error));
+    owner.reset();
+    _exit(0);
+  }
+
+  int status = 0;
+  assert(waitpid(child, &status, 0) == child);
+  assert(WIFSIGNALED(status));
+  assert(WTERMSIG(status) == SIGABRT);
+}
+
 } // namespace
 
 int main() {
   failedAttachmentDetachesBeforeDestruction();
   replacementDetachesBeforeNextAttachment();
   destructorDetachesWhileNdsIsAlive();
+  throwingAttachDetachesBeforeRethrow();
+  detachFailureTerminatesBeforeDestruction();
 }

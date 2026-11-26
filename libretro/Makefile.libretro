@@ -43,8 +43,18 @@ CFLAGS += -fPIC
 CXXFLAGS += $(CFLAGS) $(PERF_FLAGS)
 LDFLAGS += -pthread -ldl
 
+ifeq ($(DSPERATE_HOST_ARM32)$(DSPERATE_HOST_AARCH64),11)
+  $(error DSPERATE_HOST_ARM32 and DSPERATE_HOST_AARCH64 are exclusive)
+endif
+# The recompiler backend is the host's: a64 on AArch64, a32 on ARMv7.
 ifeq ($(DSPERATE_JIT),1)
-  CPPFLAGS += -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1
+  ifeq ($(DSPERATE_HOST_AARCH64),1)
+    CPPFLAGS += -DDSPERATE_JIT=1
+    JIT_BACKEND := a64
+  else
+    CPPFLAGS += -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1
+    JIT_BACKEND := a32
+  endif
 endif
 ifeq ($(DSPERATE_NEON),1)
   CPPFLAGS += -DDSPERATE_NEON=1
@@ -90,7 +100,7 @@ CORE_C_SOURCES := \
   crypto/aes.c cart/miniz/miniz_tinfl.c cart/miniz/miniz_tdef.c cart/miniz/miniz.c gpu/pow_compat.c $(FAAD2_SOURCES)
 
 ifeq ($(DSPERATE_JIT),1)
-  CORE_CPP_SOURCES += cpu/jit/runtime.cpp cpu/jit/bios_sha1.cpp cpu/jit/a32/stubs.cpp cpu/jit/a32/translate.cpp
+  CORE_CPP_SOURCES += cpu/jit/runtime.cpp cpu/jit/bios_sha1.cpp cpu/jit/$(JIT_BACKEND)/stubs.cpp cpu/jit/$(JIT_BACKEND)/translate.cpp
 endif
 ifeq ($(DSPERATE_NEON),1)
   CORE_CPP_SOURCES += gpu/kernels_neon.cpp
@@ -223,7 +233,7 @@ FORCE:
 
 $(CORE_CONFIG_STAMP): FORCE
 	@mkdir -p $(dir $@)
-	@printf '%s\n' 'CC=$(CC)' 'CXX=$(CXX)' 'AR=$(AR)' 'CPPFLAGS=$(CPPFLAGS)' 'CFLAGS=$(CFLAGS)' 'CXXFLAGS=$(CXXFLAGS)' 'LDFLAGS=$(LDFLAGS)' 'PERF_LINK_FLAGS=$(PERF_LINK_FLAGS)' 'DSPERATE_JIT=$(DSPERATE_JIT)' 'DSPERATE_NEON=$(DSPERATE_NEON)' 'DSPERATE_HOST_ARM32=$(DSPERATE_HOST_ARM32)' 'DSPERATE_A32_SUBSET=$(DSPERATE_A32_SUBSET)' 'DSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)' 'DSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)' > $@.tmp
+	@printf '%s\n' 'CC=$(CC)' 'CXX=$(CXX)' 'AR=$(AR)' 'CPPFLAGS=$(CPPFLAGS)' 'CFLAGS=$(CFLAGS)' 'CXXFLAGS=$(CXXFLAGS)' 'LDFLAGS=$(LDFLAGS)' 'PERF_LINK_FLAGS=$(PERF_LINK_FLAGS)' 'DSPERATE_JIT=$(DSPERATE_JIT)' 'DSPERATE_NEON=$(DSPERATE_NEON)' 'DSPERATE_HOST_ARM32=$(DSPERATE_HOST_ARM32)' 'DSPERATE_HOST_AARCH64=$(DSPERATE_HOST_AARCH64)' 'DSPERATE_A32_SUBSET=$(DSPERATE_A32_SUBSET)' 'DSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)' 'DSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)' > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
 $(HOST_CONFIG_STAMP): FORCE

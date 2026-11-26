@@ -41,7 +41,7 @@ CPPFLAGS += -DDSPERATE_DSI_FONT_DIR=\"$(abspath $(DS_ROOT)/src/core/io/dsi_font)
 CXXFLAGS += -std=c++17 -fPIC
 CFLAGS += -fPIC
 CXXFLAGS += $(CFLAGS) $(PERF_FLAGS)
-LDFLAGS += -pthread
+LDFLAGS += -pthread -ldl
 
 ifeq ($(DSPERATE_JIT),1)
   CPPFLAGS += -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1
@@ -60,6 +60,8 @@ endif
 DSP_HLE_SOURCES := $(addprefix dsp/DSP_HLE/,UcodeBase.cpp AACUcode.cpp G711Ucode.cpp GraphicsUcode.cpp)
 TEAKRA_SOURCES := $(addprefix dsp/teakra/src/,ahbm.cpp apbp.cpp btdmp.cpp dma.cpp timer.cpp memory_interface.cpp mmio.cpp processor.cpp teakra.cpp)
 FAAD2_SOURCES := $(addprefix dsp/faad2/libfaad/,bits.c cfft.c common.c decoder.c drc.c error.c filtbank.c huffman.c is.c mdct.c mp4.c ms.c output.c pns.c pulse.c specrec.c syntax.c tns.c)
+CPPFLAGS += -DDSPERATE_GLES=1
+CPPFLAGS += -DDSPERATE_GL_SHADER_DIR=\"$(abspath $(DS_ROOT)/src/core/gpu/gl/shaders)\" -DDSPERATE_VK_DIR=\"$(abspath $(DS_ROOT)/src/core/gpu/vk)\"
 CPPFLAGS += -DDSPERATE_ANALOG_DB_DIR=\"$(abspath $(DS_ROOT)/src/core/cheat/analog_db)\"
 
 CORE_CPP_SOURCES := \
@@ -77,7 +79,7 @@ CORE_CPP_SOURCES := \
   io/dsi_dsp.cpp io/dsi_camera.cpp io/dsi_sd.cpp io/dsi_nand_fs.cpp \
   io/dsi_nand_persist.cpp io/dsi_title_install.cpp io/dsi_nand_launch.cpp io/dsi_nand_synth.cpp \
   io/dsi_sd_card.cpp io/dsi_font.cpp io/dsi_nwifi.cpp gpu/vk/vk_device.cpp \
-  gpu/vk/vk_lean.cpp gpu/gpu_raster.cpp gpu/gl/gl_lean_stub.cpp gpu/colour.cpp \
+  gpu/vk/vk_lean.cpp gpu/gpu_raster.cpp gpu/gl/gl_api.cpp gpu/gl/gl_shaders.cpp gpu/gl/gl_lean.cpp gpu/colour.cpp \
   slot2/slot2.cpp slot2/compat.cpp cheat/analog_db.cpp spu/output_filter.cpp \
   dsp/aac_decoder.cpp $(DSP_HLE_SOURCES) $(TEAKRA_SOURCES)
 

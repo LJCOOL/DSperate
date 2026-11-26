@@ -146,6 +146,7 @@ void retro_set_environment(retro_environment_t callback) {
   try {
     environment_callback = callback;
     log_callback = nullptr;
+    xrgb8888_accepted = false;
   } catch (const std::exception& exception) {
     logError(exception.what());
   } catch (...) {
@@ -254,11 +255,6 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
     info->geometry.aspect_ratio = 4.0f / 3.0f;
     info->timing.fps = static_cast<double>(ds::ARM9_CLOCK_HZ) / ds::CYCLES_PER_FRAME;
     info->timing.sample_rate = ds::spu::Spu::SAMPLE_RATE;
-    xrgb8888_accepted = false;
-    if (environment_callback != nullptr) {
-      retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
-      xrgb8888_accepted = environment_callback(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
-    }
   } catch (const std::exception& exception) {
     logError(exception.what());
   } catch (...) {
@@ -268,6 +264,11 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 
 bool retro_load_game(const struct retro_game_info* game_info) {
   try {
+    xrgb8888_accepted = false;
+    if (environment_callback != nullptr) {
+      retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+      xrgb8888_accepted = environment_callback(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
+    }
     if (game_info == nullptr || game_info->path == nullptr || game_info->path[0] == '\0') return false;
     if (!pathIsReadable(game_info->path)) return false;
 

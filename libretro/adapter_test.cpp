@@ -33,10 +33,21 @@ void* retro_get_memory_data(unsigned);
 std::size_t retro_get_memory_size(unsigned);
 }
 
+static bool smoke_pixel_format_requested;
+static bool smoke_pixel_format_accepted;
+
 static bool smokeEnvironment(unsigned cmd, void* data) {
-  if (cmd != RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY) return false;
-  *static_cast<const char**>(data) = "/tmp";
-  return true;
+  if (cmd == RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY) {
+    *static_cast<const char**>(data) = "/tmp";
+    return true;
+  }
+  if (cmd == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT) {
+    const auto format = *static_cast<retro_pixel_format*>(data);
+    smoke_pixel_format_requested = true;
+    smoke_pixel_format_accepted = format == RETRO_PIXEL_FORMAT_XRGB8888;
+    return smoke_pixel_format_accepted;
+  }
+  return false;
 }
 
 static unsigned smoke_video_frames;
@@ -122,6 +133,8 @@ int main() {
   retro_set_input_poll(smokeInputPoll);
   retro_set_input_state(smokeInputState);
   retro_init();
+  assert(smoke_pixel_format_requested);
+  assert(smoke_pixel_format_accepted);
 
   const retro_game_info invalid_game{"/tmp/argon-invalid-dsperate-rom.nds", nullptr, 0, nullptr};
   assert(!retro_load_game(&invalid_game));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // DSperate - Nintendo DS emulator. Copyright (C) 2026 DSperate contributors.
 #include "core/gpu/gpu.h"
+#include "core/gpu/worker_config.h"
 #include <chrono>
 #include "core/state/state.h"
 #include "core/gpu/vram_map.h"
@@ -48,6 +49,7 @@ static void ev_fifo(NDS& nds, u32 x)   { nds.gpu.on_display_fifo(x); }
 
 Gpu::Gpu(NDS& nds) : engine{Engine2D(nds, 0), Engine2D(nds, 1)}, nds_(nds) {
   read_knobs();
+  if (worker_config().thread_2d.value == 0) return;
   split_ = thread_layout_on() || std::getenv("DS_2D_BWORKER");
   worker_.start(&Gpu::worker_job, this, split_ ? ThreadRole::EngineA : ThreadRole::Line, split_ ? "2d-engine-a" : "line-worker");
   if (split_) worker_b_.start(&Gpu::worker_b_job, this, ThreadRole::Line, "2d-engine-b");
@@ -914,6 +916,11 @@ void Gpu::render_ranges(u32 af, u32 al, u32 bf, u32 bl) {
   capcnt_render_ = capcnt_; capture_render_ = capture_on_;
   late_render_ = cap_late_ ? late_at_ : -1;
   lcdc_mask_render_ = nds_.bus.vram_map().lcdc_mask;   // latched so the job doesn't consult a live map that may be rebuilding
+  if (!worker_.running()) {
+    if (a_has) for (u32 x = af; x <= al; ++x) step_engine(0, x);
+    if (b_has) for (u32 x = bf; x <= bl; ++x) step_engine(1, x);
+    return;
+  }
   const bool dbg = g_dbg_join;
   auto hand = [&](bool a, bool b) {
     if (dbg) std::fprintf(stderr, "[hand] frame %llu line %u a %u..%u b %u..%u lag %d stash %u\n", (unsigned long long)nds_.frame_count, line_, a ? af : 1, a ? al : 0, b ? bf : 1, b ? bl : 0, lag_frame_ ? 1 : 0, bscale_n_);

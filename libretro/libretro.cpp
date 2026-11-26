@@ -32,8 +32,8 @@ struct Session {
   std::array<std::uint32_t, 512 * 384> frame{};
   std::array<ds::s16, 2048 * 2> audio{};
   bool benchmark_enabled = false;
-  bool benchmark_baseline_set = false;
   bool benchmark_complete = false;
+  dsperate_adapter::JitBenchmarkWindow benchmark_window;
   dsperate_adapter::JitEntryCounts benchmark_baseline{};
 };
 
@@ -129,13 +129,15 @@ void logStartupPolicy() noexcept {
 void updateBenchmarkWindow() noexcept {
   if (session == nullptr || !session->benchmark_enabled) return;
 
-  const std::uint64_t frame = session->nds->frame_count;
-  if (!session->benchmark_baseline_set && frame >= 600) {
-    session->benchmark_baseline = dsperate_adapter::jitEntryCounts();
-    session->benchmark_baseline_set = true;
-  }
-  if (session->benchmark_baseline_set && frame >= 2400) {
-    session->benchmark_complete = true;
+  switch (session->benchmark_window.recordFrame()) {
+    case dsperate_adapter::BenchmarkWindowEvent::none:
+      break;
+    case dsperate_adapter::BenchmarkWindowEvent::warmup_complete:
+      session->benchmark_baseline = dsperate_adapter::jitEntryCounts();
+      break;
+    case dsperate_adapter::BenchmarkWindowEvent::complete:
+      session->benchmark_complete = true;
+      break;
   }
 }
 

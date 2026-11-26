@@ -1,0 +1,108 @@
+ARGON_ROOT ?= $(abspath ../../..)
+DS_ROOT ?= $(ARGON_ROOT)/vendor/cores/dsperate
+
+CXX ?= c++
+CC ?= cc
+AR ?= ar
+HOST_CXX ?= zig c++
+
+CPPFLAGS += -I$(DS_ROOT)/src -I$(ARGON_ROOT)/vendor/libretro-common/include
+CXXFLAGS += -std=c++17 -fPIC
+CFLAGS += -fPIC
+CXXFLAGS += $(CFLAGS)
+LDFLAGS += -pthread
+
+ifeq ($(DSPERATE_JIT),1)
+  CPPFLAGS += -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1
+endif
+ifeq ($(DSPERATE_NEON),1)
+  CPPFLAGS += -DDSPERATE_NEON=1
+endif
+ifeq ($(DSPERATE_HOST_ARM32),1)
+  CPPFLAGS += -DDSPERATE_HOST_ARM32=1
+endif
+ifeq ($(DSPERATE_A32_SUBSET),1)
+  CPPFLAGS += -DDS_A32_SUBSET=1
+endif
+
+CORE_CPP_SOURCES := \
+  nds.cpp bios/freebios_data.cpp bios/firmware_gen.cpp profile.cpp \
+  mem/page_table.cpp mem/bus.cpp mem/timing.cpp dma/dma.cpp \
+  cart/cart.cpp cart/rom_source.cpp cart/zip.cpp cart/zip_cache.cpp \
+  cheat/ar_engine.cpp cheat/database.cpp sched/scheduler.cpp \
+  cpu/cpu.cpp cpu/cp15.cpp cpu/idle_loop.cpp \
+  cpu/interp/interp.cpp cpu/interp/interp_arm.cpp cpu/interp/interp_thumb.cpp \
+  gpu/gpu.cpp gpu/engine2d.cpp gpu/vram_map.cpp gpu/gpu3d.cpp \
+  gpu/render3d.cpp gpu/texcache.cpp gpu/kernels_ref.cpp \
+  spu/spu.cpp input/input_log.cpp io/io.cpp
+
+CORE_C_SOURCES := \
+  cart/miniz/miniz_tinfl.c cart/miniz/miniz_tdef.c cart/miniz/miniz.c
+
+ifeq ($(DSPERATE_JIT),1)
+  CORE_CPP_SOURCES += cpu/jit/runtime.cpp cpu/jit/a32/stubs.cpp cpu/jit/a32/translate.cpp
+endif
+ifeq ($(DSPERATE_NEON),1)
+  CORE_CPP_SOURCES += gpu/kernels_neon.cpp
+endif
+
+CORE_OBJECTS := $(CORE_CPP_SOURCES:%.cpp=build/core/%.o) \
+  $(CORE_C_SOURCES:%.c=build/core/%.o)
+HOST_OBJECTS := $(CORE_CPP_SOURCES:%.cpp=build/host/core/%.o) \
+  $(CORE_C_SOURCES:%.c=build/host/core/%.o)
+
+ADAPTER_CPP_SOURCES ?= libretro.cpp
+ADAPTER_CPP_SOURCES := $(wildcard $(ADAPTER_CPP_SOURCES))
+ADAPTER_OBJECTS := $(ADAPTER_CPP_SOURCES:%.cpp=build/adapter/%.o)
+
+HOST_CPPFLAGS ?= $(CPPFLAGS)
+HOST_CXXFLAGS ?= $(CXXFLAGS)
+
+.PHONY: core shared host-test host-smoke clean
+
+build/libdsperate_core.a: $(CORE_OBJECTS)
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+
+core: build/libdsperate_core.a
+
+build/host/libdsperate_core.a: $(HOST_OBJECTS)
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+
+host-test: build/host/libdsperate_core.a
+
+dsperate_libretro.so: build/libdsperate_core.a $(ADAPTER_OBJECTS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -shared -o $@ $(ADAPTER_OBJECTS) build/libdsperate_core.a $(LDFLAGS)
+
+shared: $(if $(ADAPTER_OBJECTS),dsperate_libretro.so,)
+
+host-smoke: ; @:
+
+build/core/%.o: $(DS_ROOT)/src/core/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+
+build/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MINIZ_$(notdir $*)_FLAGS) -c $< -o $@
+
+build/host/core/%.o: $(DS_ROOT)/src/core/%.cpp
+	@mkdir -p $(dir $@)
+	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) -c $< -o $@
+
+build/host/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CPPFLAGS) $(CFLAGS) $(MINIZ_$(notdir $*)_FLAGS) -c $< -o $@
+
+build/adapter/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+
+MINIZ_miniz_tinfl_FLAGS := -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
+MINIZ_miniz_tdef_FLAGS := -DMINIZ_NO_INFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
+MINIZ_miniz_FLAGS := -DMINIZ_NO_ZLIB_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
+
+clean:
+	rm -rf build dsperate_libretro.so

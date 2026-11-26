@@ -1,6 +1,8 @@
 #include "compositor.h"
 #include "input.h"
 #include "jit_lifecycle.h"
+#include "profiling.h"
+#include "frame_skip.h"
 
 #include "core/input/input_log.h"
 #include "core/nds.h"
@@ -9,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -31,6 +34,8 @@ struct Session {
   std::string firmware_path;
   std::array<std::uint32_t, 512 * 384> frame{};
   std::array<ds::s16, 2048 * 2> audio{};
+  dsperate_adapter::ProfileSession profile;
+  bool perf_log = false;
   bool benchmark_enabled = false;
   bool benchmark_complete = false;
   dsperate_adapter::JitBenchmarkWindow benchmark_window;
@@ -49,7 +54,44 @@ bool xrgb8888_accepted = false;
 
 void logInfo(const char* message) noexcept;
 
+void quiesceProfileWorkers() {
+  session->nds->gpu.quiesce();
+  session->nds->gpu3d.sync_raster();
+}
+
+void reportProfile() noexcept {
+  if (session == nullptr || !session->profile.active()) return;
+  try {
+    if (session->nds) quiesceProfileWorkers();
+  } catch (...) {
+    logInfo("ds_profile: could not quiesce rendering workers");
+    // Destruction joins the workers before any later profiler reset.
+    session->profile.pause();
+    return;
+  }
+  std::FILE* output = log_callback != nullptr ? std::tmpfile() : nullptr;
+  session->profile.finish(output != nullptr ? output : stderr);
+  if (output == nullptr) return;
+  std::rewind(output);
+  char line[384];
+  while (std::fgets(line, sizeof(line), output) != nullptr) {
+    const std::size_t length = std::strlen(line);
+    if (length != 0 && line[length - 1] == '\n') line[length - 1] = '\0';
+    logInfo(line);
+  }
+  std::fclose(output);
+}
+
 void destroySession() noexcept {
+  reportProfile();
+  if (session != nullptr && session->perf_log) {
+    const auto stats = dsperate_adapter::frameSkipStats();
+    char line[192];
+    std::snprintf(line, sizeof(line),
+        "ds_skip: requested=%llu accepted=%llu refused=%llu recovery_withheld=%llu",
+        stats.requested, stats.accepted, stats.refused, stats.recovery_withheld);
+    logInfo(line);
+  }
   if (session != nullptr && session->benchmark_complete) {
     const dsperate_adapter::JitEntryCounts delta =
         dsperate_adapter::jitEntryCounts() - session->benchmark_baseline;
@@ -124,6 +166,11 @@ void logStartupPolicy() noexcept {
       workers.thread_2d.valid ? "yes" : "no",
       invalid_override ? "yes" : "no");
   logInfo(line);
+  std::snprintf(line, sizeof(line), "ds_raster: bins=%u override=%s valid=%s",
+                std::max(workers.r3d_bins.value, workers.r3d_threads.value),
+                workers.r3d_bins.overridden ? "yes" : "no",
+                workers.r3d_bins.valid ? "yes" : "no");
+  logInfo(line);
 }
 
 void updateBenchmarkWindow() noexcept {
@@ -157,6 +204,10 @@ bool serializeState(std::vector<std::uint8_t>& bytes) {
 
 bool rebuildSession(const std::vector<std::uint8_t>& saved_sram, std::string& error) {
   if (session == nullptr) return false;
+  if (session->profile.active()) {
+    quiesceProfileWorkers();
+    session->profile.pause();
+  }
   session->nds.reset();
 
   try {
@@ -170,6 +221,7 @@ bool rebuildSession(const std::vector<std::uint8_t>& saved_sram, std::string& er
     }
     replacement->reset();
     replacement->setup_direct_boot();
+    replacement->gpu3d.renderer().set_aa(false);
     if (replacement->cart == nullptr) {
       error = "reloaded ROM has no cartridge";
       return false;
@@ -178,7 +230,11 @@ bool rebuildSession(const std::vector<std::uint8_t>& saved_sram, std::string& er
     auto& replacement_sram = replacement->cart->sram();
     const std::size_t copy_size = std::min(saved_sram.size(), replacement_sram.size());
     std::copy_n(saved_sram.begin(), copy_size, replacement_sram.begin());
-    return session->nds.publish(std::move(replacement), error);
+    if (!session->nds.publish(std::move(replacement), error)) return false;
+    logInfo(session->nds->gpu3d.renderer().aa() ? "ds_video: recovery antialiasing=on" : "ds_video: recovery antialiasing=off");
+    dsperate_adapter::resetFrameSkip();
+    session->profile.resume();
+    return true;
   } catch (const std::exception& exception) {
     error = exception.what();
     return false;
@@ -366,6 +422,7 @@ bool retro_load_game(const struct retro_game_info* game_info) {
     if (!candidate->load_rom(next->rom_path)) return false;
     candidate->reset();
     candidate->setup_direct_boot();
+    candidate->gpu3d.renderer().set_aa(false);
     destroySession();
     std::string error;
     if (!next->nds.publish(std::move(candidate), error)) {
@@ -373,7 +430,13 @@ bool retro_load_game(const struct retro_game_info* game_info) {
       return false;
     }
     session = std::move(next);
+    dsperate_adapter::resetFrameSkip();
+    const char* perf_log = std::getenv("ARGON_PERF_LOG");
+    session->perf_log = perf_log != nullptr && std::strcmp(perf_log, "1") == 0;
+    session->profile.start(perf_log);
+    if (session->profile.active()) logInfo("ds_profile: enabled by ARGON_PERF_LOG=1");
     logStartupPolicy();
+    logInfo("ds_video: 3D antialiasing=off");
     return true;
   } catch (const std::exception& exception) {
     logError(exception.what());
@@ -398,6 +461,18 @@ void retro_run() {
   try {
     if (session == nullptr || !session->nds) return;
 
+    unsigned av_mask = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO;
+    if (environment_callback == nullptr ||
+        !environment_callback(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_mask)) {
+      av_mask = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO;
+    }
+    const bool video_enabled = session->benchmark_enabled || (av_mask & RETRO_AV_ENABLE_VIDEO) != 0;
+    // The latch describes the frame about to run, not the framebuffer just completed.
+    const bool skipped_current_frame = session->nds->gpu.will_skip_frame();
+    const auto skip = dsperate_adapter::advance(video_enabled,
+        session->nds->gpu.display_phase_period(), skipped_current_frame);
+    session->nds->gpu.set_frame_skip(skip.request_next_frame_skip);
+
     if (input_poll_callback != nullptr) input_poll_callback();
 
     dsperate_adapter::InputSnapshot input{};
@@ -420,7 +495,17 @@ void retro_run() {
     frame.down = translated.down;
     frame.lid = translated.lid;
     ds::input::apply(*session->nds.get(), frame);
+    const bool profiling = session->profile.active();
+    const auto frame_start = profiling ? std::chrono::steady_clock::now()
+                                      : std::chrono::steady_clock::time_point{};
     session->nds->run_frame();
+    if (profiling) {
+      // Accumulators are thread-local plain integers. Join before snapshotting.
+      quiesceProfileWorkers();
+      const double ms = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - frame_start).count();
+      session->profile.frameComplete(ms);
+    }
 
     while (session->nds->spu.available() != 0) {
       const std::size_t frames = session->nds->spu.take(session->audio.data(), 2048);
@@ -434,11 +519,19 @@ void retro_run() {
       }
     }
 
-    dsperate_adapter::composeFrame(
-        session->nds->gpu.framebuffer(0),
-        session->nds->gpu.framebuffer(1),
-        session->frame.data());
-    if (video_callback != nullptr && xrgb8888_accepted) {
+    if (video_enabled && skip.present_current_frame && video_callback != nullptr && xrgb8888_accepted) {
+      // Argon may consume native screens synchronously. Other hosts and
+      // unsupported presentation modes retain the standard video callback.
+      struct NativeFrame { std::uint32_t version; const std::uint32_t* top; const std::uint32_t* bottom; };
+      NativeFrame native{1, session->nds->gpu.framebuffer(0), session->nds->gpu.framebuffer(1)};
+      if (environment_callback != nullptr && environment_callback(0x20000001u, &native)) {
+        updateBenchmarkWindow();
+        return;
+      }
+      dsperate_adapter::composeFrame(
+          session->nds->gpu.framebuffer(0),
+          session->nds->gpu.framebuffer(1),
+          session->frame.data());
       video_callback(session->frame.data(), 512, 384, 512 * sizeof(std::uint32_t));
     }
     updateBenchmarkWindow();
@@ -506,7 +599,11 @@ bool retro_unserialize(const void* data, std::size_t size) {
     } catch (...) {
       state_error = "unknown failure while loading DSperate state";
     }
-    if (loaded) return true;
+    if (loaded) {
+        session->nds->gpu.set_frame_skip(false);
+      dsperate_adapter::resetFrameSkip();
+      return true;
+    }
 
     std::string recovery_error;
     if (!rebuildSession(saved_sram, recovery_error) && !recovery_error.empty()) {

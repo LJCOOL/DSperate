@@ -37,6 +37,7 @@ add_library(dsperate_core STATIC
   cpu/interp/interp.cpp
   cpu/interp/interp_arm.cpp
   cpu/interp/interp_thumb.cpp
+  gpu/worker_config.cpp
   gpu/gpu.cpp
   gpu/pow_compat.c
   gpu/engine2d.cpp
@@ -104,6 +105,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
   target_link_libraries(dsperate_core PUBLIC stdc++fs)
 endif()
 target_include_directories(dsperate_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(dsperate_core PUBLIC
+  DSPERATE_R3D_THREADS_DEFAULT=${DSPERATE_R3D_THREADS_DEFAULT}
+  DSPERATE_2D_THREAD_DEFAULT=${DSPERATE_2D_THREAD_DEFAULT})
 
 # The .symver in pow_compat.c only reaches the binary if this TU is kept out
 # of LTO; see the file's comment.

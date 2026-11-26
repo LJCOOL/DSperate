@@ -117,16 +117,6 @@ int main() {
   assert(system_info.need_fullpath);
   assert(!system_info.block_extract);
 
-  retro_system_av_info av_info{};
-  retro_get_system_av_info(&av_info);
-  assert(av_info.geometry.base_width == 512);
-  assert(av_info.geometry.base_height == 384);
-  assert(av_info.geometry.max_width == 512);
-  assert(av_info.geometry.max_height == 384);
-  assert(av_info.geometry.aspect_ratio == 4.0f / 3.0f);
-  assert(std::abs(av_info.timing.fps - 59.83) < 0.01);
-  assert(av_info.timing.sample_rate == 32768.0);
-
   retro_set_environment(smokeEnvironment);
   retro_set_video_refresh(smokeVideo);
   retro_set_audio_sample(smokeAudio);
@@ -137,28 +127,47 @@ int main() {
   smoke_pixel_format_accepted = false;
   retro_init();
   assert(!smoke_pixel_format_requested);
-  retro_get_system_av_info(&av_info);
-  assert(smoke_pixel_format_requested);
-  assert(smoke_pixel_format_accepted);
-
-  smoke_accept_pixel_format = false;
-  smoke_pixel_format_requested = false;
-  retro_get_system_av_info(&av_info);
-  assert(smoke_pixel_format_requested);
-  assert(!smoke_pixel_format_accepted);
-  smoke_accept_pixel_format = true;
-  retro_get_system_av_info(&av_info);
-  assert(smoke_pixel_format_accepted);
 
   const retro_game_info invalid_game{"/tmp/argon-invalid-dsperate-rom.nds", nullptr, 0, nullptr};
+  smoke_pixel_format_requested = false;
+  smoke_pixel_format_accepted = false;
   assert(!retro_load_game(&invalid_game));
+  assert(smoke_pixel_format_requested);
+  assert(smoke_pixel_format_accepted);
+  smoke_accept_pixel_format = false;
+  smoke_pixel_format_requested = false;
+  smoke_pixel_format_accepted = false;
+  assert(!retro_load_game(&invalid_game));
+  assert(smoke_pixel_format_requested);
+  assert(!smoke_pixel_format_accepted);
+  retro_set_environment(nullptr);
+  smoke_pixel_format_requested = false;
+  smoke_pixel_format_accepted = false;
+  assert(!retro_load_game(&invalid_game));
+  assert(!smoke_pixel_format_requested);
+  assert(!smoke_pixel_format_accepted);
+  retro_set_environment(smokeEnvironment);
+  smoke_accept_pixel_format = true;
   retro_unload_game();
 
   if (const char* test_rom = std::getenv("DSPERATE_TEST_ROM"); test_rom != nullptr && test_rom[0] != '\0') {
+    retro_system_av_info av_info{};
     smoke_video_frames = 0;
     smoke_audio_called = false;
+    smoke_pixel_format_requested = false;
+    smoke_pixel_format_accepted = false;
     const retro_game_info valid_game{test_rom, nullptr, 0, nullptr};
     assert(retro_load_game(&valid_game));
+    assert(smoke_pixel_format_requested);
+    assert(smoke_pixel_format_accepted);
+    retro_get_system_av_info(&av_info);
+    assert(av_info.geometry.base_width == 512);
+    assert(av_info.geometry.base_height == 384);
+    assert(av_info.geometry.max_width == 512);
+    assert(av_info.geometry.max_height == 384);
+    assert(av_info.geometry.aspect_ratio == 4.0f / 3.0f);
+    assert(std::abs(av_info.timing.fps - 59.83) < 0.01);
+    assert(av_info.timing.sample_rate == 32768.0);
     retro_run();
     retro_run();
     assert(smoke_video_frames >= 2);
@@ -167,7 +176,13 @@ int main() {
     assert(smoke_video_pitch >= 2048);
     assert(smoke_audio_called);
 
+    retro_unload_game();
     smoke_accept_pixel_format = false;
+    smoke_pixel_format_requested = false;
+    smoke_pixel_format_accepted = false;
+    assert(retro_load_game(&valid_game));
+    assert(smoke_pixel_format_requested);
+    assert(!smoke_pixel_format_accepted);
     retro_get_system_av_info(&av_info);
     smoke_video_frames = 0;
     smoke_audio_called = false;
@@ -175,6 +190,26 @@ int main() {
     assert(smoke_video_frames == 0);
     assert(smoke_audio_called);
     smoke_accept_pixel_format = true;
+    retro_unload_game();
+    retro_set_environment(nullptr);
+    smoke_pixel_format_requested = false;
+    smoke_pixel_format_accepted = false;
+    assert(retro_load_game(&valid_game));
+    assert(!smoke_pixel_format_requested);
+    assert(!smoke_pixel_format_accepted);
+    retro_get_system_av_info(&av_info);
+    smoke_video_frames = 0;
+    smoke_audio_called = false;
+    retro_run();
+    assert(smoke_video_frames == 0);
+    assert(smoke_audio_called);
+    retro_unload_game();
+    retro_set_environment(smokeEnvironment);
+    smoke_pixel_format_requested = false;
+    smoke_pixel_format_accepted = false;
+    assert(retro_load_game(&valid_game));
+    assert(smoke_pixel_format_requested);
+    assert(smoke_pixel_format_accepted);
     retro_get_system_av_info(&av_info);
 
     void* memory = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);

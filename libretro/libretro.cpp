@@ -37,6 +37,7 @@ retro_audio_sample_batch_t audio_batch_callback = nullptr;
 retro_input_poll_t input_poll_callback = nullptr;
 retro_input_state_t input_state_callback = nullptr;
 retro_log_printf_t log_callback = nullptr;
+bool xrgb8888_accepted = false;
 
 static constexpr char kName[] = "DSperate";
 static constexpr char kVersion[] = "1.0.0";
@@ -122,6 +123,7 @@ void clearCallbacks() {
   input_poll_callback = nullptr;
   input_state_callback = nullptr;
   log_callback = nullptr;
+  xrgb8888_accepted = false;
 }
 
 }
@@ -204,13 +206,12 @@ void retro_set_input_state(retro_input_state_t callback) {
 void retro_init() {
   try {
     log_callback = nullptr;
+    xrgb8888_accepted = false;
     if (environment_callback != nullptr) {
       retro_log_callback callbacks{};
       if (environment_callback(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &callbacks)) {
         log_callback = callbacks.log;
       }
-      retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
-      environment_callback(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
     }
   } catch (const std::exception& exception) {
     logError(exception.what());
@@ -253,6 +254,11 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
     info->geometry.aspect_ratio = 4.0f / 3.0f;
     info->timing.fps = static_cast<double>(ds::ARM9_CLOCK_HZ) / ds::CYCLES_PER_FRAME;
     info->timing.sample_rate = ds::spu::Spu::SAMPLE_RATE;
+    xrgb8888_accepted = false;
+    if (environment_callback != nullptr) {
+      retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+      xrgb8888_accepted = environment_callback(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
+    }
   } catch (const std::exception& exception) {
     logError(exception.what());
   } catch (...) {
@@ -347,7 +353,7 @@ void retro_run() {
         session->nds->gpu.framebuffer(0),
         session->nds->gpu.framebuffer(1),
         session->frame.data());
-    if (video_callback != nullptr) {
+    if (video_callback != nullptr && xrgb8888_accepted) {
       video_callback(session->frame.data(), 512, 384, 512 * sizeof(std::uint32_t));
     }
   } catch (const std::exception& exception) {

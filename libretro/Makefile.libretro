@@ -1,6 +1,8 @@
 ARGON_ROOT ?= $(abspath ../../..)
 DS_ROOT ?= $(ARGON_ROOT)/vendor/cores/dsperate
 DSPERATE_JIT ?= 1
+DSPERATE_R3D_THREADS_DEFAULT ?= 3
+DSPERATE_2D_THREAD_DEFAULT ?= 1
 
 CXX ?= c++
 CC ?= cc
@@ -8,6 +10,8 @@ AR ?= ar
 HOST_CXX ?= zig c++
 
 CPPFLAGS += -I$(DS_ROOT)/src -I$(ARGON_ROOT)/vendor/libretro-common/include
+CPPFLAGS += -DDSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)
+CPPFLAGS += -DDSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)
 CXXFLAGS += -std=c++17 -fPIC
 CFLAGS += -fPIC
 CXXFLAGS += $(CFLAGS)
@@ -34,7 +38,7 @@ CORE_CPP_SOURCES := \
   cpu/cpu.cpp cpu/cp15.cpp cpu/idle_loop.cpp \
   cpu/interp/interp.cpp cpu/interp/interp_arm.cpp cpu/interp/interp_thumb.cpp \
   gpu/gpu.cpp gpu/engine2d.cpp gpu/vram_map.cpp gpu/gpu3d.cpp \
-  gpu/render3d.cpp gpu/texcache.cpp gpu/kernels_ref.cpp \
+  gpu/worker_config.cpp gpu/render3d.cpp gpu/texcache.cpp gpu/kernels_ref.cpp \
   spu/spu.cpp input/input_log.cpp io/io.cpp
 
 HOST_CPP_SOURCES := $(CORE_CPP_SOURCES)
@@ -90,7 +94,7 @@ build/host/libdsperate_core.a: $(HOST_OBJECTS)
 host-test: build/host/libdsperate_core.a build/host/dsperate_adapter_test host-jit-lifecycle
 	./build/host/dsperate_adapter_test
 
-build/host/dsperate_adapter_test: $(HOST_TEST_OBJECTS)
+build/host/dsperate_adapter_test: $(HOST_TEST_OBJECTS) build/host/libdsperate_core.a
 	$(HOST_CXX) $(HOST_CXXFLAGS) -o $@ $^ $(LDFLAGS)
 
 host-jit-lifecycle: build/host/libdsperate_core.a build/host/dsperate_jit_lifecycle_test
@@ -153,12 +157,12 @@ FORCE:
 
 $(CORE_CONFIG_STAMP): FORCE
 	@mkdir -p $(dir $@)
-	@printf '%s\n' 'CC=$(CC)' 'CXX=$(CXX)' 'AR=$(AR)' 'CPPFLAGS=$(CPPFLAGS)' 'CFLAGS=$(CFLAGS)' 'CXXFLAGS=$(CXXFLAGS)' 'LDFLAGS=$(LDFLAGS)' 'DSPERATE_JIT=$(DSPERATE_JIT)' 'DSPERATE_NEON=$(DSPERATE_NEON)' 'DSPERATE_HOST_ARM32=$(DSPERATE_HOST_ARM32)' 'DSPERATE_A32_SUBSET=$(DSPERATE_A32_SUBSET)' > $@.tmp
+	@printf '%s\n' 'CC=$(CC)' 'CXX=$(CXX)' 'AR=$(AR)' 'CPPFLAGS=$(CPPFLAGS)' 'CFLAGS=$(CFLAGS)' 'CXXFLAGS=$(CXXFLAGS)' 'LDFLAGS=$(LDFLAGS)' 'DSPERATE_JIT=$(DSPERATE_JIT)' 'DSPERATE_NEON=$(DSPERATE_NEON)' 'DSPERATE_HOST_ARM32=$(DSPERATE_HOST_ARM32)' 'DSPERATE_A32_SUBSET=$(DSPERATE_A32_SUBSET)' 'DSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)' 'DSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)' > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
 $(HOST_CONFIG_STAMP): FORCE
 	@mkdir -p $(dir $@)
-	@printf '%s\n' 'CC=$(CC)' 'HOST_CXX=$(HOST_CXX)' 'AR=$(AR)' 'HOST_CPPFLAGS=$(HOST_CPPFLAGS)' 'CFLAGS=$(CFLAGS)' 'HOST_CXXFLAGS=$(HOST_CXXFLAGS)' 'LDFLAGS=$(LDFLAGS)' 'DSPERATE_JIT=0' 'DSPERATE_NEON=0' > $@.tmp
+	@printf '%s\n' 'CC=$(CC)' 'HOST_CXX=$(HOST_CXX)' 'AR=$(AR)' 'HOST_CPPFLAGS=$(HOST_CPPFLAGS)' 'CFLAGS=$(CFLAGS)' 'HOST_CXXFLAGS=$(HOST_CXXFLAGS)' 'LDFLAGS=$(LDFLAGS)' 'DSPERATE_JIT=0' 'DSPERATE_NEON=0' 'DSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)' 'DSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)' > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
 clean:

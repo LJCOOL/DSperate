@@ -3,8 +3,8 @@ DS_ROOT ?= $(ARGON_ROOT)/vendor/cores/dsperate
 DSPERATE_JIT ?= 1
 DSPERATE_R3D_THREADS_DEFAULT ?= 1
 DSPERATE_2D_THREAD_DEFAULT ?= 1
-# Optional compiler experiments; defaults retain the established build.
-DSPERATE_LTO ?= 0
+# Production builds use ThinLTO; profile-guided optimization remains optional.
+DSPERATE_LTO ?= 1
 DSPERATE_PGO ?= off
 DSPERATE_PROFILE_RUNTIME ?=
 DSPERATE_PROFILE ?=

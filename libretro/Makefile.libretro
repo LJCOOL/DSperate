@@ -134,7 +134,7 @@ build/host/libdsperate_core.a: $(HOST_OBJECTS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 
-host-test: build/host/libdsperate_core.a build/host/dsperate_adapter_test host-jit-lifecycle host-profile host-profile-adapter host-frame-skip
+host-test: build/host/libdsperate_core.a build/host/dsperate_adapter_test host-jit-lifecycle host-frame-skip
 	./build/host/dsperate_adapter_test
 
 build/host/dsperate_adapter_test: $(HOST_TEST_OBJECTS) build/host/libdsperate_core.a

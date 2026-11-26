@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
+#include <vector>
 
 #include "compositor.h"
 #include "input.h"
@@ -24,6 +26,11 @@ void retro_get_system_av_info(struct retro_system_av_info*);
 bool retro_load_game(const struct retro_game_info*);
 void retro_unload_game();
 void retro_run();
+std::size_t retro_serialize_size();
+bool retro_serialize(void*, std::size_t);
+bool retro_unserialize(const void*, std::size_t);
+void* retro_get_memory_data(unsigned);
+std::size_t retro_get_memory_size(unsigned);
 }
 
 static bool smokeEnvironment(unsigned cmd, void* data) {
@@ -32,9 +39,23 @@ static bool smokeEnvironment(unsigned cmd, void* data) {
   return true;
 }
 
-static void smokeVideo(const void*, unsigned, unsigned, size_t) {}
-static void smokeAudio(int16_t, int16_t) {}
-static size_t smokeAudioBatch(const int16_t*, size_t frames) { return frames; }
+static unsigned smoke_video_frames;
+static unsigned smoke_video_width;
+static unsigned smoke_video_height;
+static size_t smoke_video_pitch;
+static bool smoke_audio_called;
+
+static void smokeVideo(const void*, unsigned width, unsigned height, size_t pitch) {
+  ++smoke_video_frames;
+  smoke_video_width = width;
+  smoke_video_height = height;
+  smoke_video_pitch = pitch;
+}
+static void smokeAudio(int16_t, int16_t) { smoke_audio_called = true; }
+static size_t smokeAudioBatch(const int16_t*, size_t frames) {
+  smoke_audio_called = true;
+  return frames;
+}
 static void smokeInputPoll() {}
 static int16_t smokeInputState(unsigned, unsigned, unsigned, unsigned) { return 0; }
 #endif
@@ -105,6 +126,42 @@ int main() {
   const retro_game_info invalid_game{"/tmp/argon-invalid-dsperate-rom.nds", nullptr, 0, nullptr};
   assert(!retro_load_game(&invalid_game));
   retro_unload_game();
+
+  if (const char* test_rom = std::getenv("DSPERATE_TEST_ROM"); test_rom != nullptr && test_rom[0] != '\0') {
+    smoke_video_frames = 0;
+    smoke_audio_called = false;
+    const retro_game_info valid_game{test_rom, nullptr, 0, nullptr};
+    assert(retro_load_game(&valid_game));
+    retro_run();
+    retro_run();
+    assert(smoke_video_frames >= 2);
+    assert(smoke_video_width == 512);
+    assert(smoke_video_height == 384);
+    assert(smoke_video_pitch >= 2048);
+    assert(smoke_audio_called);
+
+    void* memory = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    const std::size_t memory_size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    assert(memory != nullptr);
+    assert(memory_size != 0);
+
+    const std::size_t state_size = retro_serialize_size();
+    assert(state_size != 0);
+    std::vector<std::uint8_t> state(state_size);
+    assert(retro_serialize(state.data(), state.size()));
+    retro_run();
+    assert(retro_unserialize(state.data(), state.size()));
+
+    const std::uint8_t invalid_state = 0;
+    assert(!retro_unserialize(&invalid_state, sizeof invalid_state));
+    smoke_video_frames = 0;
+    retro_run();
+    assert(smoke_video_frames != 0);
+    retro_unload_game();
+    assert(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) == nullptr);
+    assert(retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) == 0);
+  }
+
   retro_deinit();
 #endif
 }

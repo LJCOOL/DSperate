@@ -259,7 +259,7 @@ Start with `DS_R3D_THREADS=1`, `DS_2D_THREAD=1` and `DS_R3D_BINS=4`, then compar
 
 ## DSperate internal symbol localization
 
-The production shared core now links with `exports.map`, exposing only `retro_*` and keeping internal definitions local. This removes PLT indirection for internal calls without changing compiler optimization or raster arithmetic. The map is a link dependency. Host static tests are unaffected. Verify the ARM artifact with `python3 tools/check_dsperate_exports.py src/runner/dsperate/dsperate_libretro.so`.
+The production shared core now links with `exports.map`, exposing only `retro_*` and keeping internal definitions local. This removes PLT indirection for internal calls without changing compiler optimization or raster arithmetic. The map is a link dependency. Host static tests are unaffected. Verify the ARM artifact with `python3 tools/check_dsperate_exports.py libretro/dsperate_libretro.so`.
 
 The rebuilt core retains all 20 libretro entry points and no internal dynamic exports. Compare device frame times against the baseline with unchanged clock, threads, bins and profiling settings; also check save/load and repeated launch/unload. No device speedup has been measured.
 
@@ -269,4 +269,4 @@ The NEON renderer now constructs opaque untextured RGB-alpha records in register
 
 Fusion is enabled by default. `DS_R3D_FUSED=0` selects the previous shading path for device A/B comparisons; restart Argon when changing it. Detailed profiling reports `3d fused shade pixels` for staged pixels taking this path, including batch padding. Compare the same warmed race, clock, threads and bins with profiling disabled.
 
-Native NEON tests with assertions enabled verified original image goldens with 0–3 workers and fusion on/off. An additional 336 complete-image hashes matched the reference for each of bins 8 and 4, covering opacity, wireframe, alpha rejection, overlap, shadows, toon/highlight, AA and edge marking. The reusable comparison is `python3 tools/check_dsperate_fused_shade.py`, or `make -C src/runner/dsperate -f Makefile.libretro host-raster-equivalence`; it compares whichever scalar or NEON host test binary is built. Raster tests reject builds that disable their assertions. Device speed remains unmeasured.
+Native NEON tests with assertions enabled verified original image goldens with 0–3 workers and fusion on/off. An additional 336 complete-image hashes matched the reference for each of bins 8 and 4, covering opacity, wireframe, alpha rejection, overlap, shadows, toon/highlight, AA and edge marking. The reusable comparison is `python3 tools/check_dsperate_fused_shade.py`, or `make -C libretro -f Makefile.libretro host-raster-equivalence`; it compares whichever scalar or NEON host test binary is built. Raster tests reject builds that disable their assertions. Device speed remains unmeasured.

@@ -209,6 +209,8 @@ void retro_init() {
       if (environment_callback(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &callbacks)) {
         log_callback = callbacks.log;
       }
+      retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+      environment_callback(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
     }
   } catch (const std::exception& exception) {
     logError(exception.what());

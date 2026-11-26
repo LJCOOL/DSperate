@@ -8,6 +8,7 @@
 
 #include "compositor.h"
 #include "input.h"
+#include "core/gpu/worker_config.h"
 #include <libretro.h>
 
 #ifndef DSPERATE_TRANSLATORS_ONLY
@@ -74,6 +75,19 @@ static int16_t smokeInputState(unsigned, unsigned, unsigned, unsigned) { return 
 
 int main() {
   using namespace dsperate_adapter;
+  using ds::gpu::parse_worker_setting;
+  const auto compiled = parse_worker_setting(nullptr, 3, 3);
+  assert(compiled.value == 3 && !compiled.overridden && compiled.valid);
+  const auto override_zero = parse_worker_setting("0", 3, 3);
+  assert(override_zero.value == 0 && override_zero.overridden && override_zero.valid);
+  assert(parse_worker_setting("3", 2, 3).value == 3);
+  assert(parse_worker_setting("1", 0, 1).value == 1);
+  const auto invalid_empty = parse_worker_setting("", 3, 3);
+  assert(invalid_empty.value == 3 && invalid_empty.overridden && !invalid_empty.valid);
+  assert(!parse_worker_setting("-1", 3, 3).valid);
+  assert(!parse_worker_setting("4", 3, 3).valid);
+  assert(!parse_worker_setting("2x", 3, 3).valid);
+  assert(!parse_worker_setting(" 2", 3, 3).valid);
 
   std::array<std::uint32_t, kScreenWidth * kScreenHeight> top{};
   std::array<std::uint32_t, kScreenWidth * kScreenHeight> bottom{};

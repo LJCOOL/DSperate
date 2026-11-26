@@ -26,6 +26,24 @@ struct JitEntryCounts {
 JitEntryCounts operator-(JitEntryCounts after, JitEntryCounts before) noexcept;
 JitEntryCounts jitEntryCounts() noexcept;
 
+enum class BenchmarkWindowEvent {
+  none,
+  warmup_complete,
+  complete,
+};
+
+class JitBenchmarkWindow {
+public:
+  static constexpr std::uint64_t warmup_frames = 600;
+  static constexpr std::uint64_t measured_frames = 1800;
+
+  BenchmarkWindowEvent recordFrame() noexcept;
+  std::uint64_t frameCount() const noexcept;
+
+private:
+  std::uint64_t frame_count_ = 0;
+};
+
 class JitNdsOwner {
 public:
   explicit JitNdsOwner(JitHooks hooks = productionJitHooks());

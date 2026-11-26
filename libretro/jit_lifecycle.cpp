@@ -55,7 +55,8 @@ JitEntryCounts operator-(JitEntryCounts after, JitEntryCounts before) noexcept {
 JitEntryCounts jitEntryCounts() noexcept {
 #if DSPERATE_JIT
   const ds::jit::Stats& stats = ds::jit::stats();
-  return {stats.entries_arm9, stats.entries_arm7};
+  // Upstream counts entries for both CPUs together; the total is reported as arm9.
+  return {stats.entries, 0};
 #else
   return {0, 0};
 #endif

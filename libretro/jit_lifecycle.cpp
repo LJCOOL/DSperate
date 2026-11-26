@@ -6,11 +6,20 @@
 #include "core/cpu/jit/jit.h"
 #endif
 
+#include <exception>
 #include <utility>
 
 namespace dsperate_adapter {
 
 namespace {
+
+void detachOrTerminate(const JitHooks& hooks, ds::NDS& nds) noexcept {
+  try {
+    hooks.detach(nds);
+  } catch (...) {
+    std::terminate();
+  }
+}
 
 #if DSPERATE_JIT
 
@@ -57,15 +66,12 @@ bool JitNdsOwner::publish(std::unique_ptr<ds::NDS> next, std::string& error) {
 
   try {
     if (!hooks_.attach(*next, true, true)) {
-      hooks_.detach(*next);
+      detachOrTerminate(hooks_, *next);
       error = "DSperate JIT attachment failed for ARM9 and ARM7";
       return false;
     }
   } catch (...) {
-    try {
-      hooks_.detach(*next);
-    } catch (...) {
-    }
+    detachOrTerminate(hooks_, *next);
     throw;
   }
 
@@ -81,10 +87,7 @@ void JitNdsOwner::reset() noexcept {
   }
 
   if (attached_) {
-    try {
-      hooks_.detach(*nds_);
-    } catch (...) {
-    }
+    detachOrTerminate(hooks_, *nds_);
   }
   attached_ = false;
   nds_.reset();

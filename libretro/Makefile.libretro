@@ -60,6 +60,9 @@ ADAPTER_OBJECTS := $(ADAPTER_CPP_SOURCES:%.cpp=build/adapter/%.o)
 HOST_CPPFLAGS ?= $(filter-out -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1 -DDSPERATE_NEON=1 -DDSPERATE_HOST_ARM32=1 -DDS_A32_SUBSET=1,$(CPPFLAGS))
 HOST_CPPFLAGS += -DDSPERATE_JIT=0 -DDSPERATE_NEON=0
 HOST_CXXFLAGS ?= $(CXXFLAGS)
+HOST_TEST_CPP_SOURCES := adapter_test.cpp compositor.cpp input.cpp
+HOST_TEST_OBJECTS := $(HOST_TEST_CPP_SOURCES:%.cpp=build/host/test/%.o)
+HOST_TEST_CPPFLAGS := $(HOST_CPPFLAGS) -I.
 
 CORE_CONFIG_STAMP := build/core/.config.stamp
 HOST_CONFIG_STAMP := build/host/.config.stamp
@@ -76,7 +79,11 @@ build/host/libdsperate_core.a: $(HOST_OBJECTS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 
-host-test: build/host/libdsperate_core.a
+host-test: build/host/libdsperate_core.a build/host/dsperate_adapter_test
+	./build/host/dsperate_adapter_test
+
+build/host/dsperate_adapter_test: $(HOST_TEST_OBJECTS)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -o $@ $^ $(LDFLAGS)
 
 dsperate_libretro.so: build/libdsperate_core.a $(ADAPTER_OBJECTS)
 	@mkdir -p $(dir $@)
@@ -101,6 +108,10 @@ build/host/core/%.o: $(DS_ROOT)/src/core/%.cpp $(HOST_CONFIG_STAMP)
 build/host/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c $(HOST_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_CPPFLAGS) $(CFLAGS) $(MINIZ_$(notdir $*)_FLAGS) -c $< -o $@
+
+build/host/test/%.o: %.cpp $(HOST_CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(HOST_CXX) $(HOST_TEST_CPPFLAGS) $(HOST_CXXFLAGS) -c $< -o $@
 
 build/adapter/%.o: %.cpp $(CORE_CONFIG_STAMP)
 	@mkdir -p $(dir $@)

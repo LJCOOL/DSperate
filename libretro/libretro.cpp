@@ -1,5 +1,6 @@
 #include "compositor.h"
 #include "input.h"
+#include "jit_lifecycle.h"
 
 #include "core/input/input_log.h"
 #include "core/nds.h"
@@ -20,7 +21,7 @@
 namespace {
 
 struct Session {
-  std::unique_ptr<ds::NDS> nds;
+  dsperate_adapter::JitNdsOwner nds;
   std::string rom_path;
   std::string bios9_path;
   std::string bios7_path;
@@ -38,6 +39,10 @@ retro_input_poll_t input_poll_callback = nullptr;
 retro_input_state_t input_state_callback = nullptr;
 retro_log_printf_t log_callback = nullptr;
 bool xrgb8888_accepted = false;
+
+void destroySession() noexcept {
+  session.reset();
+}
 
 static constexpr char kName[] = "DSperate";
 static constexpr char kVersion[] = "1.0.0";
@@ -69,7 +74,7 @@ void logError(const char* message) noexcept {
 
 bool serializeState(std::vector<std::uint8_t>& bytes) {
   bytes.clear();
-  if (session == nullptr || session->nds == nullptr || session->nds->cart == nullptr) return false;
+  if (session == nullptr || !session->nds || session->nds->cart == nullptr) return false;
 
   ds::state::Writer writer;
   std::string error;
@@ -104,8 +109,7 @@ bool rebuildSession(const std::vector<std::uint8_t>& saved_sram, std::string& er
     auto& replacement_sram = replacement->cart->sram();
     const std::size_t copy_size = std::min(saved_sram.size(), replacement_sram.size());
     std::copy_n(saved_sram.begin(), copy_size, replacement_sram.begin());
-    session->nds = std::move(replacement);
-    return true;
+    return session->nds.publish(std::move(replacement), error);
   } catch (const std::exception& exception) {
     error = exception.what();
     return false;
@@ -223,7 +227,7 @@ void retro_init() {
 
 void retro_deinit() {
   try {
-    session.reset();
+    destroySession();
   } catch (const std::exception& exception) {
     logError(exception.what());
   } catch (...) {
@@ -279,16 +283,22 @@ bool retro_load_game(const struct retro_game_info* game_info) {
     const std::string directory = system_directory != nullptr ? system_directory : std::string();
 
     auto next = std::make_unique<Session>();
-    next->nds = std::make_unique<ds::NDS>();
+    auto candidate = std::make_unique<ds::NDS>();
     next->rom_path = game_info->path;
     next->bios9_path = existingPath(directory, "bios9.bin");
     next->bios7_path = existingPath(directory, "bios7.bin");
     next->firmware_path = existingPath(directory, "firmware.bin");
 
-    if (!next->nds->load_bios(next->bios9_path, next->bios7_path, next->firmware_path)) return false;
-    if (!next->nds->load_rom(next->rom_path)) return false;
-    next->nds->reset();
-    next->nds->setup_direct_boot();
+    if (!candidate->load_bios(next->bios9_path, next->bios7_path, next->firmware_path)) return false;
+    if (!candidate->load_rom(next->rom_path)) return false;
+    candidate->reset();
+    candidate->setup_direct_boot();
+    destroySession();
+    std::string error;
+    if (!next->nds.publish(std::move(candidate), error)) {
+      logError(error.c_str());
+      return false;
+    }
     session = std::move(next);
     return true;
   } catch (const std::exception& exception) {
@@ -302,7 +312,7 @@ bool retro_load_game(const struct retro_game_info* game_info) {
 
 void retro_unload_game() {
   try {
-    session.reset();
+    destroySession();
   } catch (const std::exception& exception) {
     logError(exception.what());
   } catch (...) {
@@ -312,7 +322,7 @@ void retro_unload_game() {
 
 void retro_run() {
   try {
-    if (session == nullptr || session->nds == nullptr) return;
+    if (session == nullptr || !session->nds) return;
 
     if (input_poll_callback != nullptr) input_poll_callback();
 
@@ -335,7 +345,7 @@ void retro_run() {
     frame.y = translated.y;
     frame.down = translated.down;
     frame.lid = translated.lid;
-    ds::input::apply(*session->nds, frame);
+    ds::input::apply(*session->nds.get(), frame);
     session->nds->run_frame();
 
     while (session->nds->spu.available() != 0) {
@@ -405,7 +415,7 @@ bool retro_serialize(void* data, std::size_t size) {
 
 bool retro_unserialize(const void* data, std::size_t size) {
   try {
-    if (session == nullptr || session->nds == nullptr || session->nds->cart == nullptr) return false;
+    if (session == nullptr || !session->nds || session->nds->cart == nullptr) return false;
     const std::vector<std::uint8_t> saved_sram = session->nds->cart->sram();
     std::string state_error;
     bool loaded = false;
@@ -440,7 +450,7 @@ bool retro_unserialize(const void* data, std::size_t size) {
 
 void* retro_get_memory_data(unsigned id) {
   try {
-    if (id != RETRO_MEMORY_SAVE_RAM || session == nullptr || session->nds == nullptr || session->nds->cart == nullptr)
+    if (id != RETRO_MEMORY_SAVE_RAM || session == nullptr || !session->nds || session->nds->cart == nullptr)
       return nullptr;
     auto& sram = session->nds->cart->sram();
     return sram.empty() ? nullptr : sram.data();
@@ -455,7 +465,7 @@ void* retro_get_memory_data(unsigned id) {
 
 std::size_t retro_get_memory_size(unsigned id) {
   try {
-    if (id != RETRO_MEMORY_SAVE_RAM || session == nullptr || session->nds == nullptr || session->nds->cart == nullptr)
+    if (id != RETRO_MEMORY_SAVE_RAM || session == nullptr || !session->nds || session->nds->cart == nullptr)
       return 0;
     return session->nds->cart->sram().size();
   } catch (const std::exception& exception) {

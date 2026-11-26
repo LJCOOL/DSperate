@@ -186,6 +186,20 @@ void detachFailureTerminatesBeforeDestruction() {
   assert(WTERMSIG(status) == SIGABRT);
 }
 
+void entryCountsUseSaturatingDeltas() {
+  const dsperate_adapter::JitEntryCounts before{10, 20};
+  const dsperate_adapter::JitEntryCounts after{35, 80};
+  const dsperate_adapter::JitEntryCounts delta = after - before;
+  assert(delta.arm9 == 25);
+  assert(delta.arm7 == 60);
+
+  const dsperate_adapter::JitEntryCounts reset{3, 4};
+  const dsperate_adapter::JitEntryCounts prior{9, 2};
+  const dsperate_adapter::JitEntryCounts reset_delta = reset - prior;
+  assert(reset_delta.arm9 == 0);
+  assert(reset_delta.arm7 == 2);
+}
+
 } // namespace
 
 int main() {
@@ -194,4 +208,5 @@ int main() {
   destructorDetachesWhileNdsIsAlive();
   throwingAttachDetachesBeforeRethrow();
   detachFailureTerminatesBeforeDestruction();
+  entryCountsUseSaturatingDeltas();
 }

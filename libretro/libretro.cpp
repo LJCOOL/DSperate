@@ -5,10 +5,13 @@
 #include "core/input/input_log.h"
 #include "core/nds.h"
 #include "core/state/state.h"
+#include "core/gpu/worker_config.h"
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <memory>
@@ -28,6 +31,10 @@ struct Session {
   std::string firmware_path;
   std::array<std::uint32_t, 512 * 384> frame{};
   std::array<ds::s16, 2048 * 2> audio{};
+  bool benchmark_enabled = false;
+  bool benchmark_baseline_set = false;
+  bool benchmark_complete = false;
+  dsperate_adapter::JitEntryCounts benchmark_baseline{};
 };
 
 std::unique_ptr<Session> session;
@@ -40,7 +47,21 @@ retro_input_state_t input_state_callback = nullptr;
 retro_log_printf_t log_callback = nullptr;
 bool xrgb8888_accepted = false;
 
+void logInfo(const char* message) noexcept;
+
 void destroySession() noexcept {
+  if (session != nullptr && session->benchmark_complete) {
+    const dsperate_adapter::JitEntryCounts delta =
+        dsperate_adapter::jitEntryCounts() - session->benchmark_baseline;
+    char line[160];
+    std::snprintf(
+        line,
+        sizeof(line),
+        "ds_bench_jit: arm9_entries=%llu arm7_entries=%llu",
+        static_cast<unsigned long long>(delta.arm9),
+        static_cast<unsigned long long>(delta.arm7));
+    logInfo(line);
+  }
   session.reset();
 }
 
@@ -69,6 +90,52 @@ void logError(const char* message) noexcept {
   try {
     log_callback(RETRO_LOG_ERROR, "%s\n", message != nullptr ? message : "unknown DSperate error");
   } catch (...) {
+  }
+}
+
+void logInfo(const char* message) noexcept {
+  if (log_callback == nullptr) return;
+  try {
+    log_callback(RETRO_LOG_INFO, "%s\n", message != nullptr ? message : "");
+  } catch (...) {
+  }
+}
+
+void logStartupPolicy() noexcept {
+  if (session == nullptr) return;
+
+  const ds::gpu::WorkerConfig& workers = ds::gpu::worker_config();
+  const bool jit_on = session->nds.jitAttached();
+  const bool invalid_override =
+      (workers.r3d_threads.overridden && !workers.r3d_threads.valid) ||
+      (workers.thread_2d.overridden && !workers.thread_2d.valid);
+  char line[320];
+  std::snprintf(
+      line,
+      sizeof(line),
+      "ds_jit: ARM9=%s ARM7=%s r3d_threads=%u override=%s valid=%s 2d_thread=%u override=%s valid=%s invalid_override=%s",
+      jit_on ? "on" : "off",
+      jit_on ? "on" : "off",
+      workers.r3d_threads.value,
+      workers.r3d_threads.overridden ? "yes" : "no",
+      workers.r3d_threads.valid ? "yes" : "no",
+      workers.thread_2d.value,
+      workers.thread_2d.overridden ? "yes" : "no",
+      workers.thread_2d.valid ? "yes" : "no",
+      invalid_override ? "yes" : "no");
+  logInfo(line);
+}
+
+void updateBenchmarkWindow() noexcept {
+  if (session == nullptr || !session->benchmark_enabled) return;
+
+  const std::uint64_t frame = session->nds->frame_count;
+  if (!session->benchmark_baseline_set && frame >= 600) {
+    session->benchmark_baseline = dsperate_adapter::jitEntryCounts();
+    session->benchmark_baseline_set = true;
+  }
+  if (session->benchmark_baseline_set && frame >= 2400) {
+    session->benchmark_complete = true;
   }
 }
 
@@ -284,6 +351,10 @@ bool retro_load_game(const struct retro_game_info* game_info) {
 
     auto next = std::make_unique<Session>();
     auto candidate = std::make_unique<ds::NDS>();
+    next->benchmark_enabled = [] {
+      const char* value = std::getenv("ARGON_DS_BENCHMARK");
+      return value != nullptr && std::strcmp(value, "1") == 0;
+    }();
     next->rom_path = game_info->path;
     next->bios9_path = existingPath(directory, "bios9.bin");
     next->bios7_path = existingPath(directory, "bios7.bin");
@@ -300,6 +371,7 @@ bool retro_load_game(const struct retro_game_info* game_info) {
       return false;
     }
     session = std::move(next);
+    logStartupPolicy();
     return true;
   } catch (const std::exception& exception) {
     logError(exception.what());
@@ -367,6 +439,7 @@ void retro_run() {
     if (video_callback != nullptr && xrgb8888_accepted) {
       video_callback(session->frame.data(), 512, 384, 512 * sizeof(std::uint32_t));
     }
+    updateBenchmarkWindow();
   } catch (const std::exception& exception) {
     logError(exception.what());
   } catch (...) {

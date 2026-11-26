@@ -95,7 +95,7 @@ dsperate_libretro.so: build/libdsperate_core.a $(ADAPTER_OBJECTS)
 shared: $(if $(ADAPTER_OBJECTS),dsperate_libretro.so,)
 
 host-smoke: build/host/libdsperate_core.a build/host/dsperate_adapter_smoke
-	./build/host/dsperate_adapter_smoke
+	DSPERATE_TEST_ROM="$(DSPERATE_TEST_ROM)" ./build/host/dsperate_adapter_smoke
 
 build/host/dsperate_adapter_smoke: $(HOST_SMOKE_OBJECTS)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -std=c++17 -o $@ $^ build/host/libdsperate_core.a $(LDFLAGS)

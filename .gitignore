@@ -13,3 +13,4 @@ compile_commands.json
 # accident in abd035a and showed up as a spurious diff whenever a tool ran.
 __pycache__/
 *.pyc
+libretro/*.so

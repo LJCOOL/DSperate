@@ -2,6 +2,7 @@
 // DSperate - Nintendo DS emulator. Copyright (C) 2026 DSperate contributors.
 #include "core/gpu/gpu_timeline.h"
 #include "core/gpu/render3d.h"
+#include "core/gpu/worker_config.h"
 #include "core/gpu/vk/vk_dump.h"
 #include "core/gpu/gpu_raster.h"
 #include "core/gpu/alpha_grid.h"
@@ -3088,13 +3089,6 @@ void Renderer3D::render(const Gpu3D& gx) {
   if (prof::enabled && !prep_done) { prof::add_timed(prof::R3D_PREP, prof::now_ns() - t_prep0); prep_done = true; }
 
   u32 nb = band_count(live);
-  // Gpu lag mode: the compositor thread contends for the fourth core, so drop
-  // to 2 workers if the recent raster cost (max of the last two frames, since
-  // its workload alternates by phase) fits within 2 workers' budget.
-  if (nb > 2 && nds_.gpu.lag_active()) {
-    const u64 recent = band_sum_ns_[0] > band_sum_ns_[1] ? band_sum_ns_[0] : band_sum_ns_[1];
-    if (recent < kLagBandThresholdNs) nb = 2;
-  }
   // Buffer the display isn't reading; becomes the displayed one after dispatch.
   u32* const dst = out_[display_ ^ 1].data();
   // DS_DEBUG_R3D_BINS=fwd|each: with DS_HOST_CORES=1, draw inline as 8 bins in ascending order, on this
@@ -3693,23 +3687,10 @@ bool Renderer3D::steal_bins(u64 gen, u32 upto) {
   return result;
 }
 
-// How many band workers the frame gets; 0 draws it inline on the emulation
-// thread. Only near-empty frames stay inline: polygon *count* says nothing
-// about raster cost (a skybox or a full-screen quad is a full frame of spans).
+// Fixed worker count; zero draws inline on the emulation thread.
 u32 Renderer3D::band_count(u32 polygons) {
-  if (polygons < 2) return 0;
-  // Three on three+ cores, two on two; a single core draws inline. The thread
-  // layout pins one beside each 2D engine and the third on the aux core; the
-  // emulation thread steals bins as it reaches them. The third matters when
-  // the raster has a deadline: Guitar Hero: On Tour reads its capture of the
-  // 3D layer back at every VBlank, and with CPU AA two bands missed it in 16%
-  // of frames (RG DS Plus), three in 0.8%; scenes without that deadline are
-  // unchanged, audio on the aux core unaffected.
-  const u32 cores = host_cores();
-  // DS_R3D_BANDS=n: that many (1..8), for measuring the split.
-  static const u32 forced = [] { const char* e = std::getenv("DS_R3D_BANDS"); const int n = e ? std::atoi(e) : 0; return n >= 1 && n <= 8 ? static_cast<u32>(n) : 0u; }();
-  if (forced) return forced;
-  return cores >= 3 ? 3 : cores >= 2 ? 2 : 0;
+  (void)polygons;
+  return worker_config().r3d_threads.value;
 }
 
 // Set up a worker to render a band of the frame the coordinator has latched.

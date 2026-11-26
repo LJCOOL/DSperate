@@ -1,5 +1,5 @@
-ARGON_ROOT ?= $(abspath ../../..)
-DS_ROOT ?= $(ARGON_ROOT)/vendor/cores/dsperate
+DS_ROOT ?= $(abspath ..)
+LIBRETRO_COMMON ?= $(abspath ../libretro-common)
 DSPERATE_JIT ?= 1
 DSPERATE_R3D_THREADS_DEFAULT ?= 1
 DSPERATE_2D_THREAD_DEFAULT ?= 1
@@ -34,7 +34,7 @@ CC ?= cc
 AR ?= ar
 HOST_CXX ?= zig c++
 
-CPPFLAGS += -I$(DS_ROOT)/src -I$(ARGON_ROOT)/vendor/libretro-common/include
+CPPFLAGS += -I$(DS_ROOT)/src -I$(LIBRETRO_COMMON)/include
 CPPFLAGS += -DDSPERATE_R3D_THREADS_DEFAULT=$(DSPERATE_R3D_THREADS_DEFAULT)
 CPPFLAGS += -DDSPERATE_2D_THREAD_DEFAULT=$(DSPERATE_2D_THREAD_DEFAULT)
 CPPFLAGS += -DDSPERATE_DSI_FONT_DIR=\"$(abspath $(DS_ROOT)/src/core/io/dsi_font)\"
@@ -250,4 +250,4 @@ build/host/dsperate_kernels_test: $(DS_ROOT)/tests/kernels_test.cpp build/host/l
 
 .PHONY: host-raster-equivalence
 host-raster-equivalence: build/host/dsperate_rasterization_test
-	python3 $(ARGON_ROOT)/tools/check_dsperate_fused_shade.py $(abspath build/host/dsperate_rasterization_test)
+	python3 tools/check_dsperate_fused_shade.py $(abspath build/host/dsperate_rasterization_test)

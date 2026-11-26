@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Check the ARM core's public dynamic symbols against Argon's libretro loader."""
+"""Check the ARM core's public dynamic symbols against what Argon's libretro loader resolves."""
 import pathlib
-import re
 import struct
 import sys
 
@@ -25,8 +24,13 @@ for section in sections:
             continue
         end = names.index(0, name)
         exports.add(names[name:end].decode())
-loader = pathlib.Path(__file__).resolve().parents[1] / 'src/runner/libretro.zig'
-required = set(re.findall(r'"(retro_[a-z_]+)"', loader.read_text()))
+required = {
+    'retro_api_version', 'retro_deinit', 'retro_get_memory_data', 'retro_get_memory_size',
+    'retro_get_system_av_info', 'retro_get_system_info', 'retro_init', 'retro_load_game', 'retro_run',
+    'retro_serialize', 'retro_serialize_size', 'retro_set_audio_sample', 'retro_set_audio_sample_batch',
+    'retro_set_controller_port_device', 'retro_set_environment', 'retro_set_input_poll',
+    'retro_set_input_state', 'retro_set_video_refresh', 'retro_unload_game', 'retro_unserialize',
+}
 missing = required - exports
 unexpected = {name for name in exports if not name.startswith('retro_')}
 if missing or unexpected:

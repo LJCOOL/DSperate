@@ -399,7 +399,7 @@ static void CipherSw(state_t* state, const uint8_t RoundKey[AES_keyExpSize])
  * them (every RK356x core; x86-64 with AES-NI), the table-free C above
  * elsewhere. Same round keys, same result: the DSi AES engine and the NAND
  * reader run whole titles through this, a block at a time. */
-#if defined(__aarch64__) && defined(__GNUC__)
+#if defined(__aarch64__) && defined(__GNUC__) && defined(__linux__)
 #include <arm_neon.h>
 #include <sys/auxv.h>
 #define HWCAP_AES_BIT (1UL << 3)

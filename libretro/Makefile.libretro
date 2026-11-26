@@ -56,6 +56,12 @@ ifeq ($(DSPERATE_A32_SUBSET),1)
   CPPFLAGS += -DDS_A32_SUBSET=1
 endif
 
+# Vendored DSi DSP code, built as src/core/CMakeLists.txt builds it.
+DSP_HLE_SOURCES := $(addprefix dsp/DSP_HLE/,UcodeBase.cpp AACUcode.cpp G711Ucode.cpp GraphicsUcode.cpp)
+TEAKRA_SOURCES := $(addprefix dsp/teakra/src/,ahbm.cpp apbp.cpp btdmp.cpp dma.cpp timer.cpp memory_interface.cpp mmio.cpp processor.cpp teakra.cpp)
+FAAD2_SOURCES := $(addprefix dsp/faad2/libfaad/,bits.c cfft.c common.c decoder.c drc.c error.c filtbank.c huffman.c is.c mdct.c mp4.c ms.c output.c pns.c pulse.c specrec.c syntax.c tns.c)
+CPPFLAGS += -DDSPERATE_ANALOG_DB_DIR=\"$(abspath $(DS_ROOT)/src/core/cheat/analog_db)\"
+
 CORE_CPP_SOURCES := \
   nds.cpp nds_dsi.cpp crypto/sha1.cpp bios/freebios_data.cpp \
   bios/firmware_gen.cpp profile.cpp handoff_stats.cpp host_cores.cpp \
@@ -71,12 +77,15 @@ CORE_CPP_SOURCES := \
   io/dsi_dsp.cpp io/dsi_camera.cpp io/dsi_sd.cpp io/dsi_nand_fs.cpp \
   io/dsi_nand_persist.cpp io/dsi_title_install.cpp io/dsi_nand_launch.cpp io/dsi_nand_synth.cpp \
   io/dsi_sd_card.cpp io/dsi_font.cpp io/dsi_nwifi.cpp gpu/vk/vk_device.cpp \
-  gpu/vk/vk_lean.cpp
+  gpu/vk/vk_lean.cpp gpu/gpu_raster.cpp gpu/gl/gl_lean_stub.cpp gpu/colour.cpp \
+  slot2/slot2.cpp slot2/compat.cpp cheat/analog_db.cpp spu/output_filter.cpp \
+  dsp/aac_decoder.cpp $(DSP_HLE_SOURCES) $(TEAKRA_SOURCES)
+
 
 HOST_CPP_SOURCES := $(CORE_CPP_SOURCES)
 
 CORE_C_SOURCES := \
-  crypto/aes.c cart/miniz/miniz_tinfl.c cart/miniz/miniz_tdef.c cart/miniz/miniz.c gpu/pow_compat.c
+  crypto/aes.c cart/miniz/miniz_tinfl.c cart/miniz/miniz_tdef.c cart/miniz/miniz.c gpu/pow_compat.c $(FAAD2_SOURCES)
 
 ifeq ($(DSPERATE_JIT),1)
   CORE_CPP_SOURCES += cpu/jit/runtime.cpp cpu/jit/bios_sha1.cpp cpu/jit/a32/stubs.cpp cpu/jit/a32/translate.cpp
@@ -161,7 +170,7 @@ build/host/dsperate_adapter_smoke: $(HOST_SMOKE_OBJECTS) build/host/libdsperate_
 
 build/core/%.o: $(DS_ROOT)/src/core/%.cpp $(CORE_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SRC_FLAGS) -c $< -o $@
 
 build/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c $(CORE_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
@@ -169,7 +178,7 @@ build/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c $(CORE_CONFIG_STAM
 
 build/host/core/%.o: $(DS_ROOT)/src/core/%.cpp $(HOST_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
-	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) -c $< -o $@
+	$(HOST_CXX) $(HOST_CPPFLAGS) $(HOST_CXXFLAGS) $(SRC_FLAGS) -c $< -o $@
 
 build/host/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c $(HOST_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
@@ -177,11 +186,11 @@ build/host/core/cart/miniz/%.o: $(DS_ROOT)/src/core/cart/miniz/%.c $(HOST_CONFIG
 
 build/core/%.o: $(DS_ROOT)/src/core/%.c $(CORE_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(PERF_FLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(PERF_FLAGS) $(SRC_FLAGS) -c $< -o $@
 
 build/host/core/%.o: $(DS_ROOT)/src/core/%.c $(HOST_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(HOST_CPPFLAGS) $(CFLAGS) -fno-lto -c $< -o $@
+	$(CC) $(HOST_CPPFLAGS) $(CFLAGS) -fno-lto $(SRC_FLAGS) -c $< -o $@
 
 build/host/test/%.o: %.cpp $(HOST_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
@@ -197,8 +206,11 @@ build/host/smoke/%.o: %.cpp $(HOST_CONFIG_STAMP)
 
 build/adapter/%.o: %.cpp $(CORE_CONFIG_STAMP)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SRC_FLAGS) -c $< -o $@
 
+build/core/dsp/DSP_HLE/%.o build/host/core/dsp/DSP_HLE/%.o: SRC_FLAGS := -w
+build/core/dsp/teakra/%.o build/host/core/dsp/teakra/%.o: SRC_FLAGS := -w -I$(DS_ROOT)/src/core/dsp/teakra/include -I$(DS_ROOT)/src/core/dsp/teakra/src
+build/core/dsp/faad2/%.o build/host/core/dsp/faad2/%.o: SRC_FLAGS := -w -DLC_ONLY_DECODER -DDISABLE_SBR -DPACKAGE_VERSION=\"2.11.2\" -DHAVE_STDINT_H -DHAVE_INTTYPES_H -DHAVE_STRING_H -DHAVE_MEMCPY -DHAVE_LRINTF -I$(DS_ROOT)/src/core/dsp/faad2/libfaad -I$(DS_ROOT)/src/core/dsp/faad2/include
 MINIZ_miniz_tinfl_FLAGS := -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
 MINIZ_miniz_tdef_FLAGS := -DMINIZ_NO_INFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
 MINIZ_miniz_FLAGS := -DMINIZ_NO_ZLIB_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME

@@ -524,6 +524,7 @@ void retro_run() {
     const bool profiling = session->profile.active();
     const auto frame_start = profiling ? std::chrono::steady_clock::now()
                                       : std::chrono::steady_clock::time_point{};
+    if (profiling) session->profile.frameStart();
     session->nds->run_frame();
     if (profiling) {
       // No worker join here: it would draw the next 3D frame on this thread.
